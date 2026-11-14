@@ -187,6 +187,33 @@ def test_calculate_math():
     assert "4" in calculate_math("sqrt(16)")
     assert "15" in calculate_math("10% of 150")
 
+def test_calculate_math_rejects_exponent_bombs():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from src.tools.math_calc import calculate_math
+
+    assert "64" in calculate_math("2**6")
+    assert "The result of 10**500" in calculate_math("10**500")
+
+    # A bomb like 9**9**9**9 must be refused quickly instead of grinding
+    # forever in the tool worker thread; run it isolated so a regression
+    # cannot hang the whole test session.
+    code = (
+        "from src.tools.math_calc import calculate_math; "
+        "print(calculate_math('9**9**9**9'))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert "could not evaluate" in result.stdout.lower()
+
 def test_check_system_updates():
     from src.tools.dev_sys import check_system_updates
     res = check_system_updates()

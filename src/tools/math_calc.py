@@ -35,6 +35,15 @@ def _eval_node(node: ast.AST) -> Any:
         if isinstance(node.value, (int, float)):
             return node.value
         raise ValueError(f"Unsupported constant: {node.value}")
+    elif isinstance(node, ast.BinOp) and type(node.op) is ast.Pow:
+        # Guard before computing: evaluate the (right-associative) exponent
+        # first so nested powers hit the same bound, then refuse bombs like
+        # 9**9**9**9 that would grind the worker thread forever.
+        exponent = _eval_node(node.right)
+        base = _eval_node(node.left)
+        if abs(exponent) > 1000 or abs(base) > 10**15:
+            raise ValueError("Exponentiation operands are too large")
+        return pow(base, exponent)
     elif isinstance(node, ast.BinOp):
         left = _eval_node(node.left)
         right = _eval_node(node.right)
