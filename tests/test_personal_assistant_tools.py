@@ -15,6 +15,52 @@ async def test_weather_report():
     # Should report degrees or error message cleanly
     assert "degrees" in report.lower() or "unable" in report.lower()
 
+@pytest.mark.asyncio
+async def test_weather_report_does_not_block_event_loop(monkeypatch):
+    import json
+    import time
+    from src.tools import weather
+
+    payload = json.dumps({
+        "current_condition": [{
+            "temp_F": "72", "temp_C": "22", "FeelsLikeF": "75", "FeelsLikeC": "24",
+            "weatherDesc": [{"value": "Sunny"}], "humidity": "40", "windspeedMiles": "5",
+        }],
+        "nearest_area": [{"areaName": [{"value": "Oslo"}], "region": [{"value": ""}]}],
+        "weather": [{"maxtempF": "80", "mintempF": "60", "maxtempC": "27", "mintempC": "16"}],
+    })
+
+    class FakeResponse:
+        def read(self):
+            return payload.encode("utf-8")
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        time.sleep(0.2)
+        return FakeResponse()
+
+    monkeypatch.setattr(weather.urllib.request, "urlopen", fake_urlopen)
+
+    ticks = 0
+
+    async def heartbeat():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    task = asyncio.create_task(heartbeat())
+    try:
+        report = await weather.get_weather_report("Oslo")
+    finally:
+        task.cancel()
+
+    assert "Currently in Oslo, it is 72 degrees Fahrenheit (22 Celsius) and sunny." in report
+    assert ticks > 0, "event loop was blocked while fetching weather"
+
 def test_list_applications():
     res = list_applications()
     assert isinstance(res, str)

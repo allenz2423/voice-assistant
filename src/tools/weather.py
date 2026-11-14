@@ -1,7 +1,14 @@
+import asyncio
 import json
 import urllib.request
 import urllib.parse
 from typing import Optional
+
+def _fetch_weather_json(url: str, headers: dict) -> dict:
+    req = urllib.request.Request(url, headers=headers)
+    # wttr.in is fast and returns standard JSON with format=j1
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 async def get_weather_report(location: Optional[str] = "") -> str:
     """Fetches real-time weather and forecast via wttr.in JSON API."""
@@ -11,10 +18,10 @@ async def get_weather_report(location: Optional[str] = "") -> str:
     headers = {"User-Agent": "curl/8.0"}
 
     try:
-        req = urllib.request.Request(url, headers=headers)
-        # wttr.in is fast and returns standard JSON with format=j1
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data = await asyncio.wait_for(
+            asyncio.to_thread(_fetch_weather_json, url, headers),
+            timeout=8.0,
+        )
 
         current = data.get("current_condition", [{}])[0]
         area = data.get("nearest_area", [{}])[0]
