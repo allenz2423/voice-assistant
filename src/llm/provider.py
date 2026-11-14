@@ -699,7 +699,9 @@ class UniversalLLMClient:
             "temperature": self.temperature
         }
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
+            has_image = any(bool(message.get("images")) for message in messages)
+            timeout_seconds = _request_timeout_seconds(self.llm_config, has_image=has_image)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as session:
                 async with session.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload) as resp:
                     if resp.status != 200:
                         err = await resp.text()
@@ -749,7 +751,9 @@ class UniversalLLMClient:
         if max_tokens is not None:
             payload["generationConfig"]["maxOutputTokens"] = max_tokens
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=45)) as session:
+            has_image = any(bool(message.get("images")) for message in messages)
+            timeout_seconds = _request_timeout_seconds(self.llm_config, has_image=has_image)
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as session:
                 async with session.post(url, json=payload) as resp:
                     if resp.status != 200:
                         err = await resp.text()

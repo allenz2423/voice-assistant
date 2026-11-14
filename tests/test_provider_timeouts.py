@@ -82,6 +82,59 @@ def test_openai_compatible_requests_apply_text_and_vision_timeouts(monkeypatch):
 
     assert [session.timeout.total for session in sessions] == [17, 73]
 
+@pytest.mark.parametrize("provider,expected_json", [
+    ("anthropic", {"content": [{"type": "text", "text": "ok"}]}),
+    ("gemini", {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}),
+])
+def test_anthropic_and_gemini_requests_apply_configured_timeouts(monkeypatch, provider, expected_json):
+    import aiohttp
+    import src.llm.provider as provider_module
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def json(self):
+            return expected_json
+
+    sessions = []
+
+    class FakeSession:
+        def __init__(self, *, timeout):
+            self.timeout = timeout
+            sessions.append(self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(aiohttp, "ClientSession", FakeSession)
+    config = SimpleNamespace(llm=LLMConfig(
+        provider=provider,
+        api_key="test-key",
+        request_timeout_seconds=17,
+        vision_request_timeout_seconds=73,
+    ))
+    client = provider_module.UniversalLLMClient(config)
+
+    async def run_requests():
+        await client.chat([{"role": "user", "content": "text"}], tools=[])
+        await client.chat([{"role": "user", "content": "visual", "images": [b"not-an-image"]}], tools=[])
+
+    asyncio.run(run_requests())
+
+    assert [session.timeout.total for session in sessions] == [17, 73]
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['json', 'shape', 'choices', 'message', '429', 'provider429', 'timeout', 'payload'])
 async def test_provider_failure_recovers_with_three_retries_and_preserves_progress(monkeypatch, failure):
