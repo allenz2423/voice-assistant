@@ -5,13 +5,13 @@ Loop state for the auto-improve branch. One focused fix per iteration.
 ## Backlog
 
 (verified candidates pending next iterations)
-- [P2] `src/main.py:2351` `AdamDaemon.shutdown` never stops an active `MeetingSession`: WAV header never finalized, `session.json` summary never written, transcription threads outlive shutdown. Evidence: subagent audit; verify with offline `MeetingSession` test before fixing.
 - [P2] `src/audio/meeting.py:257-258` `stop()`/`_stop_locked` joins `_audio_thread`/`_segment_thread` with no timeout; a `process_segment` stuck on STT/diarize wedges `stop()` forever and poisons `_lifecycle_lock`, bricking meeting mode for the process. Subagent audit — needs offline repro.
 - [P3] `src/audio/stream.py:377-380` `record_utterance` capture loop is shutdown-unaware: after `stream.stop()` it spins `get_chunk(timeout=0.1)` to the full `max_duration` (60s) holding `_vad_lock`. Subagent audit — needs offline repro.
 - [P3] `src/main.py:2172-2176` `AWAITING_CONFIRMATION` consumes a barge-in answer without checking `pending_barge_in_speaker_verified`, unlike the idle path (`main.py:1507-1524`). Needs careful verification of intent before touching confirmation policy.
 
 ## Done
 
+- 0f0f7d3 `src/main.py:2351` `AdamDaemon.shutdown` never stopped an active `MeetingSession`: Ctrl-C mid-meeting left the WAV header unfinalized and never wrote the `session.json` summary. Now stops the session (bounded 10s join in a daemon thread, so a wedged transcription worker can't hang the signal handler) before closing the mic. Proven by `tests/test_meeting.py::test_shutdown_stops_active_meeting_session`. Full suite: 1098 passed.
 - 4bc35d2 `src/tools/math_calc.py:38` `_eval_node` allowed unbounded `**`: `9**9**9**9` grinds the tool worker thread forever (also hung the pytest process pre-fix, proving the hazard). Exponent ≤1000 and |base| ≤1e15 enforced before computing, exponent evaluated first so nested powers hit the bound. Proven by `tests/test_personal_assistant_tools.py::test_calculate_math_rejects_exponent_bombs` (isolated subprocess, timeout=10; `10**500` still works). Full suite: 1097 passed.
 
 - 24a92dd `src/llm/provider.py:702,754` `_chat_anthropic`/`_chat_gemini` hardcoded `ClientTimeout(total=45)`, ignoring `request_timeout_seconds`/`vision_request_timeout_seconds` (openai_compatible honors them). Now computed via `_request_timeout_seconds` like the compatible path. Proven by `tests/test_provider_timeouts.py::test_anthropic_and_gemini_requests_apply_configured_timeouts` (fake session captures timeout; text 17 / vision 73). Full suite: 1096 passed.
