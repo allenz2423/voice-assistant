@@ -156,6 +156,28 @@ modifier hint (for example "the main modifier is ALT (Left Alt), not Super").
 Configs under `~/.config` can be read with `read_file`, and keybinding/config
 questions always reach these tools.
 
+**Email, calendar, software, notifications, music, files.**
+- Gmail: list/search, read (content is treated as untrusted), mark read/unread,
+  archive, trash, star, draft, and send. Google Calendar: list, create (exact
+  times or natural language), update, and delete. Sign in once with
+  `uv run python -m src.tools.google_account auth` (reuses gcalcli's OAuth
+  client; the token is stored 0600 in `~/.local/share/adam/google-token.json`).
+- Software: search native repositories, Flatpak, and the AUR; install/remove
+  via `pkexec` (graphical password prompt) or Flatpak; check or apply updates.
+  AUR builds are left to a terminal.
+- Notifications: Adam keeps an in-memory history of desktop notifications it
+  sees while running (never written to disk), and can clear them or toggle Do
+  Not Disturb.
+- Music: plays a specific song, album, playlist, or artist in Spotify.
+- Files: exact-text edits (atomic) and delete-to-trash (restorable).
+- Your browser: "my browser" means your default browser with its logged-in
+  sessions; Adam operates it through desktop tools and its accessibility tree
+  (Chromium browsers need `--force-renderer-accessibility`).
+
+Installing, removing, or applying updates, sending email, and deleting calendar
+events always ask for spoken confirmation first, then run exactly the approved
+call once.
+
 **Voice confirmation for server-gated actions.** The server asks the client to
 confirm host changes (for example a service restart or process signal). Adam
 declines the first request, asks you by voice, and shows the full prompt in a

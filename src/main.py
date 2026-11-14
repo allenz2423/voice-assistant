@@ -1413,11 +1413,30 @@ class AdamDaemon:
                     self.conversation_deadline = time.time() + self.config.wake.followup_window_seconds
                     print(f"[Follow-up] Window open for {self.config.wake.followup_window_seconds:.1f}s (no wake word needed)...", flush=True)
 
+    def _start_notification_listener(self) -> None:
+        """Keep an in-memory history of desktop notifications for read_notifications."""
+        try:
+            from src.tools.notifications import get_listener
+
+            get_listener().start()
+        except Exception as exc:
+            print(f"[Notifications] Listener unavailable ({type(exc).__name__}).", flush=True)
+
+    @staticmethod
+    def _stop_notification_listener() -> None:
+        try:
+            from src.tools.notifications import get_listener
+
+            get_listener().stop()
+        except Exception:
+            pass
+
     async def run(self):
         """Run Adam and close async MCP resources on every exit path."""
         try:
             await self._run_foreground()
         finally:
+            self._stop_notification_listener()
             brain = getattr(self, "brain", None)
             close_async = getattr(brain, "aclose", None)
             if callable(close_async):
@@ -1447,6 +1466,7 @@ class AdamDaemon:
 
         ensure_gui_environment()
         await self.brain.start_mcp()
+        self._start_notification_listener()
         self.stream.start()
         self.earcon.play("done")
         print(f"\n[Adam] System is online and listening. (Say '{self.config.wake.wake_word}' or issue commands)\n")
@@ -2249,6 +2269,12 @@ class AdamDaemon:
                             elif action.get("type") == "linux_mcp_tool":
                                 action["_allowed_tools"] = action_scope
                                 spoken = await self.brain.run_confirmed_linux_mcp_action(action)
+                                print(f"[Adam] Response: {spoken}", flush=True)
+                                await self.tts.speak_async(spoken)
+                            elif action.get("type") == "builtin_tool":
+                                spoken = await self.brain.run_confirmed_builtin_tool(
+                                    action, allowed_tools=action_scope
+                                )
                                 print(f"[Adam] Response: {spoken}", flush=True)
                                 await self.tts.speak_async(spoken)
                             elif action.get("type") == "custom_tool":

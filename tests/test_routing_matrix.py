@@ -103,6 +103,16 @@ async def _offered_tools(utterance: str) -> tuple[list[str] | None, str]:
     ("Which key launches rofi?", BROAD),
     ("Read my Hyprland config", BROAD),
     ("What shortcut closes a window?", BROAD),
+    # Email, calendar, packages, notifications, music, and file edits reach tools.
+    ("Read my emails", BROAD),
+    ("Do I have any new email?", BROAD),
+    ("Check my inbox", BROAD),
+    ("Move my dentist appointment to Friday", BROAD),
+    ("Install VLC", BROAD),
+    ("Update my system", BROAD),
+    ("What notifications did I miss?", BROAD),
+    ("Play Bohemian Rhapsody", BROAD),
+    ("Delete ~/Downloads/old.zip", BROAD),
     # Telemetry questions get the dedicated tools only.
     ("How much RAM is free?", ["get_system_status"]),
     ("What's my CPU usage?", ["get_system_status"]),

@@ -153,6 +153,7 @@ DESKTOP_MUTATION_TOOLS = {
     "launch_application", "close_application", "close_browser_tab", "open_in_browser",
     "workspace_control", "swap_windows", "control_media_app", "desktop_macro",
     "manage_clipboard", "run_bash_command", "start_background_job", "create_file", "write_file",
+    "edit_file", "delete_file",
 } | {f"{LINUX_MCP_TOOL_PREFIX}{name}" for name in LINUX_MCP_MUTATION_TOOLS}
 
 # These built-in tools are independent reads. Keep this list deliberately
@@ -173,6 +174,102 @@ def _call_with_desktop_action_lock(func, /, *args, **kwargs):
 async def _run_desktop_action(func, /, *args, **kwargs):
     """Run a state-changing sync helper off the loop, one at a time."""
     return await asyncio.to_thread(_call_with_desktop_action_lock, func, *args, **kwargs)
+
+
+def _str_arg(args: dict, key: str, default: str = "") -> str:
+    value = args.get(key, default)
+    return default if value is None else str(value)
+
+
+def _int_arg(args: dict, key: str, default: int) -> int:
+    try:
+        return int(args.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _names_arg(args: dict) -> list[str]:
+    names = args.get("names") or args.get("packages") or []
+    if isinstance(names, str):
+        names = [names]
+    return [str(name) for name in names]
+
+
+# tool name -> (module, function, args -> kwargs). Imported lazily so optional
+# integrations never slow Adam's startup or break it when unconfigured.
+INTEGRATION_TOOL_HANDLERS = {
+    "list_emails": ("src.tools.gmail", "list_emails", lambda a: {
+        "query": _str_arg(a, "query", "is:unread in:inbox"), "limit": _int_arg(a, "limit", 10)}),
+    "read_email": ("src.tools.gmail", "read_email", lambda a: {
+        "message_id": _str_arg(a, "message_id"), "max_chars": _int_arg(a, "max_chars", 6000)}),
+    "manage_email": ("src.tools.gmail", "manage_email", lambda a: {
+        "message_id": _str_arg(a, "message_id"), "action": _str_arg(a, "action")}),
+    "draft_email": ("src.tools.gmail", "draft_email", lambda a: {
+        "to": _str_arg(a, "to"), "subject": _str_arg(a, "subject"), "body": _str_arg(a, "body"),
+        "reply_to_id": _str_arg(a, "reply_to_id")}),
+    "send_email": ("src.tools.gmail", "send_email", lambda a: {
+        "to": _str_arg(a, "to"), "subject": _str_arg(a, "subject"), "body": _str_arg(a, "body"),
+        "reply_to_id": _str_arg(a, "reply_to_id")}),
+    "list_calendar_events": ("src.tools.google_calendar", "list_events", lambda a: {
+        "days": _int_arg(a, "days", 7), "query": _str_arg(a, "query"), "limit": _int_arg(a, "limit", 20)}),
+    "create_calendar_event": ("src.tools.google_calendar", "create_event", lambda a: {
+        key: _str_arg(a, key) for key in ("title", "start", "end", "description", "location", "text")}),
+    "update_calendar_event": ("src.tools.google_calendar", "update_event", lambda a: {
+        key: _str_arg(a, key) for key in ("event_id", "title", "start", "end", "description", "location")}),
+    "delete_calendar_event": ("src.tools.google_calendar", "delete_event", lambda a: {
+        "event_id": _str_arg(a, "event_id")}),
+    "search_packages": ("src.tools.packages", "search_packages", lambda a: {
+        "query": _str_arg(a, "query"), "limit": _int_arg(a, "limit", 10)}),
+    "list_installed_packages": ("src.tools.packages", "list_installed_packages", lambda a: {
+        "query": _str_arg(a, "query")}),
+    "install_packages": ("src.tools.packages", "install_packages", lambda a: {
+        "names": _names_arg(a), "source": _str_arg(a, "source", "auto")}),
+    "remove_packages": ("src.tools.packages", "remove_packages", lambda a: {"names": _names_arg(a)}),
+    "update_system": ("src.tools.packages", "update_system", lambda a: {"apply": bool(a.get("apply", False))}),
+    "read_notifications": ("src.tools.notifications", "read_notifications", lambda a: {
+        "limit": _int_arg(a, "limit", 10), "app": _str_arg(a, "app"),
+        "since_minutes": _int_arg(a, "since_minutes", 0), "query": _str_arg(a, "query")}),
+    "manage_notifications": ("src.tools.notifications", "manage_notifications", lambda a: {
+        "action": _str_arg(a, "action")}),
+    "play_music": ("src.tools.music", "play_music", lambda a: {
+        "query": _str_arg(a, "query"), "kind": _str_arg(a, "kind", "track")}),
+    "edit_file": ("src.tools.filesystem", "edit_file", lambda a: {
+        "path": _str_arg(a, "path"), "old_text": _str_arg(a, "old_text"), "new_text": _str_arg(a, "new_text"),
+        "replace_all": bool(a.get("replace_all", False))}),
+    "delete_file": ("src.tools.filesystem", "delete_file", lambda a: {
+        "path": _str_arg(a, "path"), "recursive": bool(a.get("recursive", False))}),
+}
+
+
+def _package_names(args: dict) -> str:
+    names = args.get("names") or args.get("packages") or []
+    if isinstance(names, str):
+        names = [names]
+    return ", ".join(str(name) for name in names[:6]) or "the requested packages"
+
+
+# Built-in tools whose effects are hard to undo: Adam asks by voice first and
+# the daemon re-runs the exact call on "yes". Each maps args -> (summary, question).
+BUILTIN_CONFIRMATION_TOOLS = {
+    "install_packages": lambda a: (
+        f"Install {_package_names(a)}", f"Should I install {_package_names(a)}?",
+    ),
+    "remove_packages": lambda a: (
+        f"Remove {_package_names(a)}", f"Should I remove {_package_names(a)}?",
+    ),
+    # Checking for updates is read-only; only applying them asks first.
+    "update_system": lambda a: (
+        ("Update all system packages", "Should I update all system packages now?")
+        if a.get("apply") else None
+    ),
+    "send_email": lambda a: (
+        f"Send email to {a.get('to', 'the recipient')}: {str(a.get('subject', ''))[:60]}",
+        f"Should I send the email to {a.get('to', 'the recipient')}?",
+    ),
+    "delete_calendar_event": lambda a: (
+        "Delete a calendar event", "Should I delete that calendar event?",
+    ),
+}
 
 
 PARALLEL_READ_ONLY_TOOLS = {
@@ -972,6 +1069,8 @@ def _is_dedicated_desktop_navigation_request(user_text: str) -> bool:
         r"files?|filesystem|download|upload|terminal|shell|bash|command|script|"
         r"web\s+search|internet|website|webpage|url|stock|quote|memory|note|skill|"
         r"system\s+status|process(?:es)?|calculator|calculate|organize|sort|"
+        # Not "notification": it is a common on-screen settings label.
+        r"e-?mails?|inbox|gmail|mail|packages?|install|uninstall|"
         r"key\s*binds?|keybind(?:ing)?s?|key\s+bindings?|shortcuts?|hotkeys?|"
         r"config(?:uration)?s?|dotfiles?)\b|"
         # A filesystem path ("Read ~/notes.txt") is file work, not on-screen text.
@@ -1485,6 +1584,7 @@ def _can_answer_without_tools(user_text: str) -> bool:
         r"check\s+what\s+(?:you|i)\s+(?:wrote|saved)|send\s+(?:an?\s+)?(?:email|message)|"
         r"remember|recall|forget|schedule|remind|set\s+(?:a\s+)?(?:timer|reminder|alarm)|"
         r"calculate|compute|convert|play|pause|mute|unmute)\b|"
+        r"\b(?:e-?mails?|inbox|gmail|mail|notifications?|install|uninstall|packages?)\b|"
         r"\b(?:key\s*binds?|keybind(?:ing)?s?|key\s+bindings?|shortcuts?|hotkeys?|mod(?:ifier)?\s+key|"
         r"config(?:uration)?\s+files?|dotfiles?|which\s+key|what\s+key)\b|"
         r"\b(?:is|are|isn't|aren't)\s+(?:[\w.+-]+\s+){1,3}(?:running|open|installed|playing|muted|"
@@ -1928,7 +2028,8 @@ Tool Routing:
 - For filesystem paths and repository contents, use `find_files`, `read_file`, or shell tools; use desktop UI only when the user explicitly asks for it.
 - For factual hardware requests, use `get_system_status` and report only the metric or metrics the user asked for. Keep a single-metric answer to one short sentence; give a brief overview for `system status`, without listing every telemetry field. For a question or concern about why CPU or memory is high, slow, hot, or otherwise abnormal, get host status once. Do not call or report `list_processes` entries for generic high/spike questions: its process `%CPU` is a single-core-equivalent lifetime average, not interval-correlated evidence, and cannot establish a cause. Only report process metrics when the user explicitly asks for process usage; label them "single-core lifetime average", say they are not comparable to host-wide sample CPU, and omit the process numbers if this cannot fit within 25 words. When the user asks for top processes or whether CPU usage is high, integrate the host-wide sample CPU utilization from `get_system_status`, explicitly distinguish `list_processes` single-core lifetime averages from host-wide instantaneous percent, state whether the snapshot actually shows high usage based on the host-wide sample, and identify Adam's process using the tool-reported Adam daemon PID. Explain only what the evidence supports. Treat `get_system_status` CPU as host-wide utilization measured over its status-sample interval. For CPU or memory high/spike questions, answer in exactly two sentences and at most 25 words total: sentence 1 gives the requested host-wide metric (CPU over the status-sample interval; include load for CPU); sentence 2 names a cause only if interval-correlated evidence establishes it. If no cause is identified for a question about an earlier spike, sentence 2 must be exactly: "No cause is identified; this snapshot cannot explain an earlier spike." For a current high CPU or memory question with no identified cause, use: "This snapshot does not identify a cause." Omit unrelated status fields and all other explanation. A low current sample cannot explain an earlier spike; never say "likely" or "probably" or list possible causes without interval-correlated evidence. Do not repeat status checks with `run_bash_command` or call `get_system_status` again in the same turn. A separately and explicitly requested shell inspection remains available.
 - For a positive request to start or stop meeting recording that is not one of the exact direct voice controls, call `meeting_mode` with `action="start"` or `action="stop"`, including polite requests phrased as questions. A bare command saying “meeting mode” means start meeting mode. Do not call it for informational questions, hypotheticals, or instructions not to change the current state. The meeting tool owns the spoken confirmation; do not repeat the action or add a second confirmation.
-- Web: Always use `open_in_browser` for URLs and web searches; never manually type URLs into browser address bars via GUI. Use `fetch_webpage` to read specific page content.
+- Web: Always use `open_in_browser` for URLs and web searches; never manually type URLs into browser address bars via GUI. Use `fetch_webpage` to read public page content.
+- The user's own browser: "my browser" means the user's default browser with their logged-in sessions, not Adam's isolated `browser_navigation` profile. Open pages there with `open_in_browser`, then read and operate the visible page with the desktop tools (accessibility tree inspection for page text and controls, screenshots, pointer and keyboard), grounded in fresh observations. For logged-in content (accounts, dashboards, inboxes), the user's browser is the right place; `fetch_webpage` cannot see it. Never submit forms, purchases, or posts without the user's explicit confirmation.
 - Shell: Use for CLI tasks, system inspection, or direct script/app APIs. Never run shell `sleep` during GUI tasks (use `capture_screenshot` with delay instead).
 - Keybindings and configs: Never assume Super/Windows is the main modifier. Before using, suggesting, or describing a desktop shortcut, call `get_keybinds` (optionally with a query such as "terminal" or "workspace") and use exactly what it reports. The user's application and desktop configs live under ~/.config; read them with `read_file` when asked about a setting.
 - Desktop GUI: Use a direct tool or CLI when available. Use `drag` with ordered waypoints and then `drop` for an item drag, especially when tracing a maze or other multi-turn path. Always release with `drop`. Use `computer_control` with `modifier='window'` to move a window itself. Dispatching `launch_application` submits the launch command to the desktop environment, but does not verify that the application opened or became ready unless verified by a screenshot. Never claim an application is running or open if window readiness was not confirmed. If a launch request is unverified or its window fails to become ready within the timeout, do NOT attempt recovery by relaunching the app, running background shell commands (such as `setsid`, `disown`, or background execution), or searching for processes with `pgrep`/`ps`; report honestly that the launch command was dispatched but the application window did not appear.
@@ -2868,6 +2969,67 @@ class AdamBrain:
             status="confirmation_required",
             dispatched=False,
         )
+
+    async def _gate_builtin_confirmation(self, name: str, args: dict) -> LinuxMCPToolResult | None:
+        """Ask by voice before built-in actions that are hard to undo.
+
+        Returns a paused result when confirmation was requested, or None to run.
+        A call the user already approved runs exactly once.
+        """
+        describe = BUILTIN_CONFIRMATION_TOOLS.get(name)
+        if describe is None or describe(args) is None:
+            return None
+        approved = getattr(self, "_approved_builtin_call", None)
+        key = (name, json.dumps(args, sort_keys=True, default=str))
+        if approved == key:
+            self._approved_builtin_call = None
+            return None
+        confirmation = getattr(self, "confirmation", None)
+        if confirmation is None:
+            return LinuxMCPToolResult(
+                message=f"{name} needs the user's confirmation, which is unavailable here; it did not run.",
+                status="failed",
+                dispatched=False,
+            )
+        described = describe(args)
+        if described is None:
+            return None
+        summary, question = described
+        await confirmation.request_confirmation(
+            self._confirmation_action_with_scope({
+                "type": "builtin_tool",
+                "summary": summary,
+                "details": f"{name} {json.dumps(args, default=str)[:800]}",
+                "tool_name": name,
+                "tool_args": dict(args),
+            }),
+            question,
+        )
+        return LinuxMCPToolResult(
+            message=(
+                "Confirmation requested from user. Execution is paused waiting for the user's "
+                "verbal confirmation; the action has not run."
+            ),
+            status="confirmation_required",
+            dispatched=False,
+        )
+
+    async def run_confirmed_builtin_tool(self, action: dict, allowed_tools: list | None = None) -> str:
+        """Run exactly the built-in call the user approved by voice."""
+        name = action.get("tool_name") if isinstance(action, dict) else None
+        args = action.get("tool_args") if isinstance(action, dict) else None
+        if not isinstance(name, str) or not isinstance(args, dict) or name not in BUILTIN_CONFIRMATION_TOOLS:
+            return "That action is no longer available, so I did not run it."
+        if allowed_tools is not None and name not in allowed_tools:
+            return "I could not safely resume that action within its original tool scope, so I did not run it."
+        self._approved_builtin_call = (name, json.dumps(args, sort_keys=True, default=str))
+        try:
+            result = await self._execute_tool(name, dict(args))
+        except Exception as exc:
+            return f"The confirmed action failed ({type(exc).__name__}: {str(exc)[:160]})."
+        finally:
+            self._approved_builtin_call = None
+        return str(getattr(result, "message", result) or "Done.")
 
     async def run_confirmed_custom_tool(self, action: dict, allowed_tools: list | None = None) -> str:
         """Run exactly the custom tool call the user approved."""
@@ -5019,6 +5181,9 @@ class AdamBrain:
                 self.invalidate_desktop_context()
 
     async def _execute_tool_impl(self, name: str, args: dict) -> str | ComputerControlResult | LinuxMCPToolResult:
+        gated = await self._gate_builtin_confirmation(name, args)
+        if gated is not None:
+            return gated
         if self.speculative_router:
             hit, cached_result = await self.speculative_router.consume_speculative_result(name, args)
             if hit:
@@ -5062,6 +5227,17 @@ class AdamBrain:
                 tts=self.tts,
                 confirmation=self.confirmation
             )
+
+        elif name in INTEGRATION_TOOL_HANDLERS:
+            module_name, function_name, build_kwargs = INTEGRATION_TOOL_HANDLERS[name]
+            import importlib
+
+            module = importlib.import_module(module_name)
+            function = getattr(module, function_name)
+            kwargs = build_kwargs(args)
+            # Package transactions can take minutes; keep them off the desktop
+            # action lock so they never block window/input actions.
+            return await asyncio.to_thread(function, **kwargs)
 
         elif name == "get_keybinds":
             return await asyncio.to_thread(get_keybinds, str(args.get("query", "") or ""))
