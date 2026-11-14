@@ -567,3 +567,29 @@ def test_meeting_transcribes_original_mixed_turns_with_speaker_labels():
     np.testing.assert_array_equal(captured_audio[0], audio[:9600])
     np.testing.assert_array_equal(captured_audio[1], audio[9600:19200])
     np.testing.assert_array_equal(captured_audio[2], audio[19200:28800])
+
+
+def test_shutdown_stops_active_meeting_session(tmp_path):
+    from unittest.mock import MagicMock
+
+    daemon = AdamDaemon.__new__(AdamDaemon)
+    daemon._is_shutting_down = False
+    daemon.running = True
+    daemon.meeting_session = MeetingSession(
+        root=tmp_path,
+        sample_rate=16000,
+        silence_duration=0.2,
+        process_segment=lambda *args: None,
+        vad_factory=EnergyVAD,
+    )
+    directory = daemon.meeting_session.start()
+    daemon.meeting_session.enqueue_audio(np.full(512, 0.1, dtype=np.float32))
+    daemon.stream = MagicMock()
+    daemon.earcon = MagicMock()
+
+    AdamDaemon.shutdown(daemon)
+
+    assert not daemon.meeting_session.active
+    with wave.open(str(directory / "meeting.wav"), "rb") as audio_file:
+        assert audio_file.getnframes() == 512
+    assert json.loads((directory / "session.json").read_text())["stop_reason"] == "shutdown"

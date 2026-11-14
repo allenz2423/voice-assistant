@@ -2365,6 +2365,16 @@ class AdamDaemon:
                 except Exception:
                     pass
                 self.sidecar_runner = None
+            meeting = getattr(self, "meeting_session", None)
+            if meeting is not None:
+                # Finalize the WAV and session.json before the mic goes away.
+                # Bounded so a wedged transcription worker cannot hang the
+                # signal handler; the daemon exits either way.
+                stop_worker = threading.Thread(
+                    target=meeting.stop, kwargs={"reason": "shutdown"}, daemon=True
+                )
+                stop_worker.start()
+                stop_worker.join(timeout=10.0)
             brain = getattr(self, "brain", None)
             if brain is not None:
                 brain.close()
