@@ -55,6 +55,11 @@ _ALLOWED_COMBOS = {
 }
 
 
+# One process-wide lock for desktop side effects (reentrant: controller methods
+# nest, and a helper may call another helper on the same thread).
+DESKTOP_ACTION_LOCK = threading.RLock()
+
+
 def _serialized(method):
     """Keep snapshot validation, input dispatch, and recapture in one controller turn."""
     def call(self, *args, **kwargs):
@@ -244,7 +249,10 @@ class ComputerController:
         self._snapshot_identity: str | None = None
         self._held_drag_button: str | None = None
         self._held_drag_position: tuple[int, int] | None = None
-        self._action_lock = threading.RLock()
+        # Shared with Adam's other state-changing desktop helpers so pointer and
+        # keyboard input never interleaves with window/workspace/app actions,
+        # including ones whose await was interrupted while their thread ran on.
+        self._action_lock = DESKTOP_ACTION_LOCK
 
     def _wayland_window_adapter(self) -> str:
         env = os.environ if self._env is None else self._env

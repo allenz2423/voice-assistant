@@ -5,6 +5,7 @@ Binds to loopback by default and enforces optional token authentication.
 
 from __future__ import annotations
 
+import hmac
 import asyncio
 import ipaddress
 import json
@@ -95,7 +96,7 @@ def create_auth_middleware(auth_token: str):
         else:
             token = request.cookies.get(WS_AUTH_COOKIE, "")
 
-        if token != auth_token:
+        if not hmac.compare_digest(token.encode(), auth_token.encode()):
             return web.json_response(
                 {
                     "error": "Unauthorized: valid authentication token required",
@@ -191,6 +192,7 @@ class SidecarServer:
     async def _deliver_chat(self, ws, user_text, request_id, allowed_tools=None):
         # Keep receiving heartbeats while the daemon owns the running turn.
         # A browser disconnect must not replay or cancel desktop actions.
+        result = None
         try:
             try:
                 handle_message = self.bridge.handle_user_message
@@ -204,12 +206,22 @@ class SidecarServer:
                 if supports_request_id:
                     kwargs["request_id"] = request_id
                 result = await handle_message(user_text, **kwargs)
-            except Exception:
+            except Exception as exc:
                 logger.exception("WebUI chat failed")
-                result = {"status": "error", "error": "The assistant turn failed."}
-            if not ws.closed:
+                result = {
+                    "status": "error",
+                    "error": "An internal error occurred while processing your request.",
+                    "error_type": exc.__class__.__name__,
+                }
+            if not isinstance(result, dict):
+                result = {
+                    "status": "error",
+                    "error": "Invalid result received from backend bridge.",
+                }
+            target_ws = self.active_chat_ws if (self.active_chat_ws and not self.active_chat_ws.closed) else ws
+            if target_ws and not target_ws.closed:
                 try:
-                    await ws.send_json({
+                    await target_ws.send_json({
                         "type": "chat_response", "request_id": request_id,
                         "user_message": user_text, "result": result,
                     })
@@ -225,7 +237,7 @@ class SidecarServer:
             except Exception:
                 logger.debug("Could not broadcast status after chat completion", exc_info=True)
         finally:
-            if self.active_chat_request_id == request_id and self.active_chat_ws is ws:
+            if self.active_chat_request_id == request_id:
                 self.active_chat_request_id = None
                 self.active_chat_ws = None
 
@@ -254,6 +266,7 @@ class SidecarServer:
         status_data["is_loopback"] = _is_loopback(self.config.host)
         status_data["auth_required"] = bool(self.config.auth_token)
         status_data["ui_revision"] = await asyncio.to_thread(ui_revision)
+        status_data["active_chat_request_id"] = self.active_chat_request_id
         return web.json_response(status_data)
 
     async def handle_auth_status(self, request: web.Request) -> web.Response:
@@ -265,7 +278,7 @@ class SidecarServer:
             token = request.cookies.get(WS_AUTH_COOKIE, "")
 
         required = bool(self.config.auth_token)
-        valid = (not required) or (token == self.config.auth_token)
+        valid = (not required) or hmac.compare_digest(str(token).encode(), self.config.auth_token.encode())
         return web.json_response({
             "auth_required": required,
             "authenticated": valid,
@@ -337,6 +350,9 @@ class SidecarServer:
             await ws.send_json(status_data)
         except Exception as exc:
             logger.warning(f"Error sending initial WS status: {exc}")
+            # Clients wait for a first frame after connecting. Never leave
+            # them waiting silently when the status snapshot cannot be built.
+            await self._send_status_unavailable(ws)
 
         try:
             async for msg in ws:
@@ -351,11 +367,23 @@ class SidecarServer:
                     if msg_type == "ping":
                         await ws.send_json({"type": "pong"})
                     elif msg_type == "status":
-                        status_data = await self.bridge.get_status()
-                        status_data["type"] = "status"
-                        await ws.send_json(status_data)
+                        try:
+                            status_data = await self.bridge.get_status()
+                            status_data["type"] = "status"
+                            status_data["active_chat_request_id"] = self.active_chat_request_id
+                            await ws.send_json(status_data)
+                        except Exception:
+                            # A bad status snapshot must not tear down the
+                            # socket (and with it any running chat delivery)
+                            # or leave the requester without a reply.
+                            logger.exception("WebUI status request failed")
+                            await self._send_status_unavailable(ws)
                     elif msg_type == "cancel_chat":
                         request_id = data.get("request_id")
+                        logger.info(
+                            "[WebUI] cancel_chat received for %r (active_id=%r, ws_match=%s)",
+                            request_id, self.active_chat_request_id, ws is self.active_chat_ws,
+                        )
                         if (
                             not isinstance(request_id, str)
                             or not request_id.strip()
@@ -367,17 +395,44 @@ class SidecarServer:
                             })
                             continue
                         accepted = False
-                        if request_id == self.active_chat_request_id and ws is self.active_chat_ws:
+                        error_reason = None
+                        is_owner_ws = (
+                            ws is self.active_chat_ws
+                            or self.active_chat_ws is None
+                            or getattr(self.active_chat_ws, "closed", True)
+                        )
+                        if request_id == self.active_chat_request_id and is_owner_ws:
+                            if self.active_chat_ws is not ws:
+                                self.active_chat_ws = ws
                             cancel_message = getattr(self.bridge, "cancel_user_message", None)
                             if callable(cancel_message):
                                 try:
                                     accepted = bool(await cancel_message(request_id))
+                                    if not accepted:
+                                        daemon = getattr(self.bridge, "daemon", None)
+                                        confirmation = getattr(daemon, "confirmation", None)
+                                        pending_action = getattr(confirmation, "pending_action", None)
+                                        if pending_action is not None:
+                                            error_reason = "Stop rejected: Adam is awaiting verbal confirmation via microphone. Stop cannot take ownership of a voice-owned confirmation."
+                                        else:
+                                            error_reason = "Stop could not be applied; request may have already completed."
                                 except Exception:
                                     logger.exception("WebUI chat cancellation failed")
-                        await ws.send_json({
+                                    error_reason = "An error occurred while attempting to stop the request."
+                        else:
+                            error_reason = "Stop rejected: this request is not the active WebUI-owned task."
+
+                        ack_payload = {
                             "type": "cancel_ack", "request_id": request_id,
                             "cancelled": accepted,
-                        })
+                        }
+                        if error_reason and not accepted:
+                            ack_payload["error"] = error_reason
+                        logger.info(
+                            "[WebUI] cancel_chat ack_payload for %r: %s",
+                            request_id, ack_payload,
+                        )
+                        await ws.send_json(ack_payload)
                     elif msg_type == "chat":
                         user_text = str(data.get("message", "")).strip()
                         if not user_text:
@@ -428,6 +483,18 @@ class SidecarServer:
             self.active_websockets.discard(ws)
 
         return ws
+
+    @staticmethod
+    async def _send_status_unavailable(ws: web.WebSocketResponse) -> None:
+        if ws.closed:
+            return
+        try:
+            await ws.send_json({
+                "type": "error",
+                "error": "Status is temporarily unavailable.",
+            })
+        except (ConnectionError, RuntimeError):
+            logger.debug("Could not report status failure to WebUI client", exc_info=True)
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.active_websockets:

@@ -1,13 +1,14 @@
 [project]
 name = "adam"
 version = "0.1.0"
-description = "Add your description here"
+description = "Asynchronous Linux voice and desktop assistant"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "aiohttp>=3.14.3",
     "faster-whisper>=1.2.1",
     "kokoro-onnx>=0.6.1",
+    "mcp>=2.3.0,<3",
     "numpy>=2.5.3",
     "ollama>=0.6.2",
     "openwakeword>=0.4.0",

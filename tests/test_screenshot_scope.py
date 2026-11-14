@@ -33,13 +33,21 @@ class FakeBackend(desktop.BaseDesktopBackend):
 def _prepare(monkeypatch, backend):
     monkeypatch.setattr(desktop, "ensure_gui_environment", lambda: None)
     monkeypatch.setattr(desktop, "wait_for_application_ready", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(desktop, "get_active_backend", lambda: backend)
+    monkeypatch.setattr(desktop, "get_active_backend", lambda *_args, **_kwargs: backend)
+
+
+def _focus_window(monkeypatch, bounds):
+    """Report one identified focused window; window scope fails closed without an identity."""
+    monkeypatch.setattr(
+        desktop, "_active_window_metadata", lambda **_kwargs: {"id": "test-window", "bounds": bounds}
+    )
+    monkeypatch.setattr(desktop, "_active_window_geometry", lambda **_kwargs: bounds)
 
 
 def test_window_scope_returns_only_exact_focused_window_crop(monkeypatch):
     backend = FakeBackend()
     _prepare(monkeypatch, backend)
-    monkeypatch.setattr(desktop, "_active_window_geometry", lambda: (10, 12, 30, 20))
+    _focus_window(monkeypatch, (10, 12, 30, 20))
 
     captured, origin = desktop.capture_screenshot_with_origin("window")
 
@@ -51,7 +59,7 @@ def test_window_scope_returns_only_exact_focused_window_crop(monkeypatch):
 def test_window_scope_rejects_partial_window_crop(monkeypatch):
     backend = FakeBackend()
     _prepare(monkeypatch, backend)
-    monkeypatch.setattr(desktop, "_active_window_geometry", lambda: (90, 70, 30, 20))
+    _focus_window(monkeypatch, (90, 70, 30, 20))
 
     with pytest.raises(RuntimeError, match="fully contained"):
         desktop.capture_screenshot_with_origin("window")
@@ -61,7 +69,7 @@ def test_window_scope_rescales_hidpi_window_geometry(monkeypatch):
     backend = FakeBackend(image=_png((200, 160)))
     backend.last_screenshot_scale = (2.0, 2.0)
     _prepare(monkeypatch, backend)
-    monkeypatch.setattr(desktop, "_active_window_geometry", lambda: (10, 12, 30, 20))
+    _focus_window(monkeypatch, (10, 12, 30, 20))
 
     captured = desktop.capture_screenshot_with_origin("window")
 

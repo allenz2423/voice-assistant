@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="theme-color" content="#0b0e14">
+  <meta name="theme-color" content="#0e1217">
   <meta name="description" content="Adam - Voice-First Autonomous Linux Desktop Assistant Web Interface">
   <title>Adam // Assistant Dashboard</title>
   <link rel="stylesheet" href="/static/style.css">
@@ -17,55 +17,68 @@
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
           <svg viewBox="0 0 32 32" fill="none" class="brand-svg">
-            <path d="M16 3.5L28 26.5H21.5L16 15L10.5 26.5H4L16 3.5Z" fill="currentColor"/>
-            <circle cx="16" cy="19" r="2.5" fill="var(--plasma-cyan)"/>
+            <rect x="3" y="3" width="26" height="26" rx="8" stroke="currentColor" stroke-width="2"/>
+            <path d="M10 22L16 8L22 22M12 18H20" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="16" cy="18" r="2" fill="var(--accent-blue)"/>
           </svg>
         </div>
         <div class="brand-info">
-          <h1>Adam <span class="tag">Sidecar</span></h1>
-          <p class="subtitle">Voice-First Autonomous Desktop Assistant</p>
+          <div class="brand-title-row">
+            <h1>Adam</h1>
+            <span class="brand-pill">Desktop Sidecar</span>
+          </div>
+          <p class="subtitle">Voice-First Autonomous Linux Assistant</p>
         </div>
       </div>
 
       <!-- Header Status Indicators -->
       <div class="header-badges" role="region" aria-label="System status indicators">
         <div class="badge-cluster badge-cluster-status">
-          <div id="connBadge" class="badge badge-offline" role="status" aria-label="Connection status" title="WebSocket connection to local daemon">
-            <span class="indicator-dot" aria-hidden="true"></span>
+          <div id="connBadge" class="status-badge status-offline" role="status" aria-label="Connection status" title="WebSocket connection to local daemon">
+            <span class="status-dot" aria-hidden="true"></span>
             <span id="connText">Connecting...</span>
           </div>
 
-          <div id="stateBadge" class="badge badge-state" role="status" aria-label="Runtime state" title="Adam arbiter execution state">
-            <span class="indicator-dot" aria-hidden="true"></span>
+          <div id="stateBadge" class="status-badge state-idle" role="status" aria-label="Runtime state" title="Adam arbiter execution state">
+            <span class="status-dot" aria-hidden="true"></span>
             <span id="stateText">IDLE</span>
           </div>
+
+          <button id="authBadge" type="button" class="status-badge badge-auth badge-auth-off" title="Authentication status (click to configure token)" aria-haspopup="dialog" aria-expanded="false" aria-label="Authentication settings">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="authText">Auth: Checking...</span>
+          </button>
         </div>
 
         <div class="badge-cluster badge-cluster-meta">
-          <button id="authBadge" type="button" class="badge badge-auth badge-auth-off" title="Authentication status (click to configure token)" aria-haspopup="dialog" aria-expanded="false" aria-label="Authentication settings">
-            <span class="indicator-dot" aria-hidden="true"></span>
-            <span id="authText">Auth: Checking...</span>
-          </button>
-
-          <div class="badge badge-voice" title="Adam prioritizes voice interaction with microphone barge-in">
+          <div id="modelBadge" class="status-badge badge-model" title="Configured primary LLM model route">
             <svg class="badge-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 1a2.5 2.5 0 0 0-2.5 2.5v5A2.5 2.5 0 0 0 8 11a2.5 2.5 0 0 0 2.5-2.5v-5A2.5 2.5 0 0 0 8 1z"/>
-              <path d="M4 7.5a.5.5 0 0 0-1 0A5 5 0 0 0 7.5 12.45V14H6a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1H8.5v-1.55A5 5 0 0 0 13 7.5a.5.5 0 0 0-1 0 4 4 0 0 1-8 0z"/>
+              <path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 2.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"/>
             </svg>
-            <span>Voice: Primary</span>
+            <span id="modelText">deepseek/deepseek-v4.1-flash</span>
           </div>
 
-          <div class="badge badge-loopback" title="Bound strictly to loopback interface">
+          <div id="headerMeetingBadge" class="status-badge badge-meeting" title="Meeting mode state">
+            <span class="badge-icon" aria-hidden="true">👥</span>
+            <span id="headerMeetingText">Meeting: Off</span>
+          </div>
+
+          <div id="ttsBadge" class="status-badge badge-tts" title="Current TTS engine mode">
+            <span class="badge-icon" aria-hidden="true">🔇</span>
+            <span id="ttsText">TTS: Silent</span>
+          </div>
+
+          <div class="status-badge badge-loopback" title="Bound strictly to loopback interface">
             <svg class="badge-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
               <path d="M8 0c-.3 0-.6.1-.8.3L2.2 4.3C1.5 4.9 1 5.8 1 6.8V11c0 3.3 3.5 5 7 5s7-1.7 7-5V6.8c0-1-.5-1.9-1.2-2.5L8.8.3C8.6.1 8.3 0 8 0zm0 1.5l5 4.2c.4.3.7.8.7 1.3V11c0 2.5-2.7 3.8-5.7 3.8S2.3 13.5 2.3 11V7c0-.5.3-1 .7-1.3l5-4.2z"/>
             </svg>
-            <span id="hostText">127.0.0.1</span>
+            <span id="hostText">127.0.0.1:8765</span>
           </div>
         </div>
       </div>
     </header>
 
-    <!-- Mobile View Switcher (Visible on small screens) -->
+    <!-- Mobile View Switcher (Visible on small screens <= 920px) -->
     <nav id="mobileNav" class="mobile-nav" role="tablist" aria-label="Mobile view switcher" aria-hidden="true">
       <button
         type="button"
@@ -74,13 +87,13 @@
         role="tab"
         aria-selected="true"
         aria-controls="chatSection"
-        tabindex="-1"
+        tabindex="0"
         data-tab="chat"
       >
         <svg class="tab-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
           <path d="M2 2a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3v2.5a.5.5 0 0 0 .8.4L9.4 13H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2z"/>
         </svg>
-        <span>Conversation</span>
+        <span>Conversation &amp; Runs</span>
       </button>
       <button
         type="button"
@@ -99,16 +112,20 @@
       </button>
     </nav>
 
-    <!-- Main Content Area -->
+    <!-- Main Application Grid -->
     <main class="main-layout" id="mainLayout" data-active-tab="chat">
-      <!-- Left Column: Chat Section -->
-      <section id="chatSection" class="chat-section" aria-label="Conversation and Commands">
+      <!-- Left Column: Conversation & Run Center -->
+      <section id="chatSection" class="chat-section" role="tabpanel" aria-labelledby="mobileTabChat" aria-label="Conversation and Task Runs">
         <div class="section-header">
           <div class="section-title-wrap">
-            <h2>Conversation</h2>
-            <span class="header-note">Unified daemon turn &amp; microphone interruption model</span>
+            <h2>Conversation &amp; Task Runs</h2>
+            <span class="header-note">Unified daemon turn &bull; real-time tool execution &bull; microphone barge-in</span>
           </div>
           <div class="chat-header-actions">
+            <span class="live-pill" title="Live bidirectional session connected to Adam daemon">
+              <span class="live-pill-dot" aria-hidden="true"></span>
+              <span>Live ReAct</span>
+            </span>
             <button type="button" id="clearChatBtn" class="btn btn-ghost" title="Clear displayed messages from view" aria-label="Clear chat view">
               <svg class="btn-icon-svg" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                 <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/>
@@ -116,10 +133,6 @@
               </svg>
               <span>Clear View</span>
             </button>
-            <span class="live-pill" title="Live bidirectional session via WebSocket">
-              <span class="live-pill-dot" aria-hidden="true"></span>
-              <span>Live ReAct</span>
-            </span>
           </div>
         </div>
 
@@ -138,11 +151,11 @@
                   <strong>Adam Assistant Active</strong>
                   <span class="notice-badge">Autonomous Linux Assistant</span>
                 </div>
-                <p>Conversation and desktop tools execute through Adam's live ReAct engine. Microphone audio remains the primary interaction channel with real-time barge-in interruption. Meeting mode provides continuous recording with speaker diarization.</p>
+                <p>Task execution and tools run directly through Adam's live ReAct engine. Microphone audio remains the primary interaction channel with real-time barge-in interruption. Sensitive actions require spoken voice confirmation.</p>
                 <div class="notice-pills">
-                  <span class="notice-pill">🎤 Voice Barge-in</span>
-                  <span class="notice-pill">🖥️ Grounded Desktop Control</span>
-                  <span class="notice-pill">👥 Meeting Diarization</span>
+                  <span class="notice-pill">&bull; Voice Barge-in Priority</span>
+                  <span class="notice-pill">&bull; Grounded Desktop &amp; File Tools</span>
+                  <span class="notice-pill">&bull; Explicit Start &amp; Stop Controls</span>
                 </div>
               </div>
             </div>
@@ -157,31 +170,60 @@
           </button>
         </div>
 
-        <!-- Activity / Status Bar -->
-        <div id="statusBar" class="status-bar hidden" role="status" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div>
+        <!-- Active Run Control Center / Status Banner -->
+        <div id="runBanner" class="run-banner state-ready" role="region" aria-label="Task run status and control">
+          <div class="run-banner-left">
+            <div id="runStateBadge" class="run-state-badge state-ready" role="status">
+              <span class="run-state-dot" aria-hidden="true"></span>
+              <span id="runStateText">READY</span>
+            </div>
+            <div class="run-meta">
+              <span id="runIdText" class="run-id" title="Active Run Request ID">run-idle</span>
+              <span id="runTimerText" class="run-timer" title="Elapsed run time">0:00</span>
+            </div>
+          </div>
+
+          <div class="run-banner-center">
+            <div class="run-progress-wrap">
+              <span id="runProgressText" class="run-progress-text" role="status" aria-live="polite">Adam is ready for task instructions.</span>
+            </div>
+          </div>
+
+          <div class="run-banner-right">
+            <button
+              type="button"
+              id="cancelChatBtn"
+              class="btn btn-stop btn-run-stop"
+              disabled
+              title="Stop this active WebUI request"
+              aria-label="Stop active task run"
+            >
+              <span class="stop-icon" aria-hidden="true">&#9632;</span>
+              <span id="cancelBtnText">Stop Run</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Hidden legacy status bar kept for backwards compatibility with selector hooks -->
+        <div id="statusBar" class="status-bar hidden" role="status" aria-live="polite" aria-hidden="true">
           <span id="statusMessage">Adam is processing request...</span>
-          <button type="button" id="cancelChatBtn" class="btn btn-stop btn-cancel-chat" hidden disabled title="Stop this WebUI request">
-            <span aria-hidden="true">■</span>
-            <span>Stop</span>
-          </button>
         </div>
 
         <!-- Quick Actions & Meeting Controls Bar -->
-        <div class="quick-prompts-container" role="region" aria-label="Quick actions and controls">
-          <div class="quick-prompts-label" aria-hidden="true">Suggestions:</div>
+        <div class="quick-prompts-container" role="region" aria-label="Quick actions and suggestions">
+          <div class="quick-prompts-label" aria-hidden="true">Quick Actions:</div>
           <div class="quick-prompts" role="group">
-            <button type="button" class="prompt-chip chip-action chip-action-start" data-prompt="meeting mode on" title="Start continuous meeting recording and speaker diarization">
+            <button type="button" class="prompt-chip chip-action" data-prompt="system status" title="Check CPU, memory, and GPU utilization">
+              <span class="chip-icon-dim" aria-hidden="true">📊</span>
+              <span>Quick status</span>
+            </button>
+            <button type="button" class="prompt-chip chip-action chip-action-start" data-prompt="meeting mode on" title="Start continuous ambient recording with speaker diarization">
               <span class="chip-icon" aria-hidden="true">▶</span>
-              <span>Meeting mode on</span>
+              <span>Meeting on</span>
             </button>
             <button type="button" class="prompt-chip chip-action chip-action-stop" data-prompt="meeting mode off" title="Stop meeting recording and save transcript">
               <span class="chip-icon" aria-hidden="true">⏹</span>
-              <span>Meeting mode off</span>
-            </button>
-            <button type="button" class="prompt-chip" data-prompt="system status">
-              <span class="chip-icon-dim" aria-hidden="true">📊</span>
-              <span>System status</span>
+              <span>Meeting off</span>
             </button>
             <button type="button" class="prompt-chip" data-prompt="List active desktop windows">
               <span class="chip-icon-dim" aria-hidden="true">🪟</span>
@@ -191,45 +233,60 @@
               <span class="chip-icon-dim" aria-hidden="true">🕒</span>
               <span>Current time</span>
             </button>
-            <button type="button" class="prompt-chip" data-prompt="What is the weather report?">
-              <span class="chip-icon-dim" aria-hidden="true">🌤️</span>
-              <span>Weather report</span>
-            </button>
-            <button type="button" class="prompt-chip" data-prompt="Check battery level">
-              <span class="chip-icon-dim" aria-hidden="true">🔋</span>
-              <span>Battery level</span>
-            </button>
           </div>
         </div>
 
-        <!-- Chat Input Form -->
-        <form id="chatForm" class="chat-form" aria-label="Chat composer">
+        <!-- Chat Input Form & Run Launcher -->
+        <form id="chatForm" class="chat-form" aria-label="Task composer">
           <div class="composer-container">
-            <label for="chatInput" class="sr-only">Type a message to Adam</label>
+            <label for="chatInput" class="sr-only">Type a task instruction or question for Adam</label>
             <textarea
               id="chatInput"
-              placeholder="Type a message or instruction to Adam... (Enter to send, Shift+Enter for newline)"
+              placeholder="Type a task instruction or question for Adam... (Enter to start run, Shift+Enter for newline)"
               rows="1"
               required
             ></textarea>
+
             <div class="composer-footer">
-              <span class="keyboard-hint" aria-hidden="true">
-                <kbd>Enter ↵</kbd> to send &bull; <kbd>Shift + Enter</kbd> for newline
-              </span>
-              <button id="sendBtn" type="submit" class="btn btn-primary" aria-label="Send message">
-                <span>Send</span>
-                <svg class="send-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                  <path d="M1.5 1.5l13 6.5-13 6.5v-5l8-1.5-8-1.5v-5z"/>
-                </svg>
-              </button>
+              <div class="composer-hints" aria-hidden="true">
+                <span class="keyboard-hint"><kbd>Enter ↵</kbd> to Start</span>
+                <span class="hint-separator">&bull;</span>
+                <span class="keyboard-hint"><kbd>Shift + Enter</kbd> for newline</span>
+              </div>
+
+              <div class="composer-btn-group">
+                <button
+                  type="button"
+                  id="composerStopBtn"
+                  class="btn btn-stop btn-composer-stop"
+                  disabled
+                  title="Stop the active WebUI task"
+                  aria-label="Stop active run"
+                >
+                  <span class="stop-icon" aria-hidden="true">&#9632;</span>
+                  <span>Stop</span>
+                </button>
+
+                <button
+                  id="sendBtn"
+                  type="submit"
+                  class="btn btn-primary btn-run-start"
+                  aria-label="Start task run"
+                >
+                  <svg class="run-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <path d="M4 2.5v11l9-5.5-9-5.5z"/>
+                  </svg>
+                  <span>Start Run</span>
+                </button>
+              </div>
             </div>
           </div>
         </form>
       </section>
 
-      <!-- Right Column: Sidebar (Controls, Tools, Telemetry, Architecture) -->
-      <aside id="sidebarSection" class="sidebar-section" aria-label="System controls, telemetry, and tool activity">
-        <!-- Meeting Mode Controls Card -->
+      <!-- Right Column: Sidebar (Controls, Telemetry, Live Tools, Boundaries) -->
+      <aside id="sidebarSection" class="sidebar-section" role="tabpanel" aria-labelledby="mobileTabSidebar" aria-label="System status, controls, and telemetry">
+        <!-- Session & Meeting Mode Controls Card -->
         <div class="card card-meeting-controls">
           <div class="card-header">
             <div class="card-title-group">
@@ -239,10 +296,10 @@
               </svg>
               <h3>Meeting Mode</h3>
             </div>
-            <span class="card-badge badge-control">Continuous</span>
+            <span class="card-badge badge-control">Continuous Diarization</span>
           </div>
           <div class="card-body">
-            <p class="meeting-desc">Continuous ambient capture with speaker diarization. Meeting speech is transcribed directly to session logs without routing through the LLM turn loop.</p>
+            <p class="meeting-desc">Continuous ambient audio recording with local speaker diarization. Speech is transcribed directly to session logs without routing through the LLM turn loop.</p>
             <div class="meeting-btn-group">
               <button type="button" id="meetingStartBtn" class="btn btn-control btn-start" title="Start continuous meeting recording">
                 <span class="btn-icon-dot dot-green" aria-hidden="true"></span>
@@ -254,25 +311,24 @@
               </button>
             </div>
             <div class="meeting-status-note">
-              <span>Meeting mode: <span id="meetingModeState" role="status" aria-live="polite">Unknown</span></span><br>
-              <span>Status updates and file paths appear directly in conversation history.</span>
+              <span>State: <strong id="meetingModeState" role="status" aria-live="polite">Unknown</strong></span>
             </div>
           </div>
         </div>
 
-        <!-- Live Tool Activity Card -->
+        <!-- Live Tool Activity Stream Card -->
         <div class="card card-tool-activity">
           <div class="card-header">
             <div class="card-title-group">
               <svg class="card-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                 <path d="M1 0 0 1l2.2 3.081a1 1 0 0 0 .815.419h.07a1 1 0 0 1 .708.293l2.675 2.675-2.617 2.654A3.003 3.003 0 0 0 0 13a3 3 0 1 0 5.878-.851l2.654-2.617.968.968-.305.914a1 1 0 0 0 .242 1.023l3.27 3.27a.997.997 0 0 0 1.414 0l1.586-1.586a.997.997 0 0 0 0-1.414l-3.27-3.27a1 1 0 0 0-1.023-.242L10.5 9.5l-.969-.969L12.185 5.88A3.003 3.003 0 0 0 13 0a3 3 0 1 0-2.851 5.878L7.495 8.524 4.82 5.85a1 1 0 0 1-.293-.707v-.07a1 1 0 0 0-.419-.814L1 0zm2.146 3.146a.5.5 0 0 1 .708 0l1 1a.5.5 0 0 1-.708.708l-1-1a.5.5 0 0 1 0-.708z"/>
               </svg>
-              <h3>Tool Activity</h3>
+              <h3>Live Tool Stream</h3>
             </div>
-            <span class="card-badge">Live Stream</span>
+            <span class="card-badge">Real-time</span>
           </div>
           <div id="toolActivity" class="tool-activity-list" aria-live="polite">
-            <p id="toolActivityEmpty" class="tool-activity-empty">Waiting for tool calls...</p>
+            <p id="toolActivityEmpty" class="tool-activity-empty">No active tool executions.</p>
           </div>
         </div>
 
@@ -285,7 +341,7 @@
               </svg>
               <h3>Runtime Telemetry</h3>
             </div>
-            <span class="card-badge">Daemon</span>
+            <span class="card-badge">Daemon State</span>
           </div>
           <div class="card-body telemetry-grid">
             <div class="telemetry-item">
@@ -293,7 +349,7 @@
               <span id="telemetryMode" class="telemetry-value">--</span>
             </div>
             <div class="telemetry-item">
-              <span class="telemetry-label">LLM Model</span>
+              <span class="telemetry-label">Active Model</span>
               <span id="telemetryModel" class="telemetry-value" title="">--</span>
             </div>
             <div class="telemetry-item">
@@ -301,68 +357,50 @@
               <span id="telemetryTools" class="telemetry-value">--</span>
             </div>
             <div class="telemetry-item">
-              <span class="telemetry-label">Binding</span>
-              <span class="telemetry-value">Loopback only</span>
+              <span class="telemetry-label">TTS Engine</span>
+              <span id="telemetryTts" class="telemetry-value">Silent</span>
+            </div>
+            <div class="telemetry-item telemetry-full">
+              <span class="telemetry-label">Binding &amp; Origin</span>
+              <span class="telemetry-value">Loopback strict (127.0.0.1)</span>
             </div>
           </div>
         </div>
 
-        <!-- Long-Running Tasks Card (Roadmap Boundary - P3 Gate) -->
-        <div class="card card-unavailable">
+        <!-- Architecture & Safety Boundaries Card -->
+        <div class="card card-boundaries">
           <div class="card-header">
             <div class="card-title-group">
               <svg class="card-icon icon-amber" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                 <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14zm0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16z"/>
                 <path d="M7.002 11a1 1 0 1 1 2 0 1 1 0 0 1-2 0zM7.1 4.995a.905.905 0 1 1 1.8 0l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 4.995z"/>
               </svg>
-              <h3>Long-Running Tasks</h3>
+              <h3>Safety &amp; Architecture Boundaries</h3>
             </div>
-            <span class="gap-tag">UNAVAILABLE (P3 GATE)</span>
+            <span class="card-badge badge-neutral">Safeguards</span>
           </div>
           <div class="card-body">
-            <div class="gap-callout">
-              <strong>Runtime Boundary:</strong> Adam executes bounded turn-by-turn ReAct loops. Durable task checkpointing, milestone recovery, and pause/resume APIs are part of the Priority P3 roadmap in <code>docs/proposed-codebase-fixes.md</code> and have not yet been implemented in the runtime.
-            </div>
-            <div class="empty-state">
-              <p>No active long-running tasks.</p>
-            </div>
-            <div class="action-buttons-disabled">
-              <button type="button" class="btn btn-disabled" disabled title="Feature unavailable in current runtime">Pause</button>
-              <button type="button" class="btn btn-disabled" disabled title="Feature unavailable in current runtime">Resume</button>
-              <button type="button" class="btn btn-disabled" disabled title="Feature unavailable in current runtime">Stop</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Approvals Card (Roadmap Boundary - P4 Gate) -->
-        <div class="card card-unavailable">
-          <div class="card-header">
-            <div class="card-title-group">
-              <svg class="card-icon icon-amber" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                <path d="M5.072.56C6.157.265 7.31 0 8 0s1.843.265 2.928.56c1.11.3 2.229.655 2.887.87a1.54 1.54 0 0 1 1.044 1.262c.596 4.477-.787 7.795-2.465 9.99a11.775 11.775 0 0 1-2.517 2.453 7.159 7.159 0 0 1-1.048.625c-.28.132-.581.24-.829.24s-.548-.108-.829-.24a7.158 7.158 0 0 1-1.048-.625 11.777 11.777 0 0 1-2.517-2.453C1.928 10.487.545 7.169 1.141 2.692A1.54 1.54 0 0 1 2.185 1.43 62.456 62.456 0 0 1 5.072.56z"/>
-              </svg>
-              <h3>Remote Approvals</h3>
-            </div>
-            <span class="gap-tag">UNAVAILABLE (P4 GATE)</span>
-          </div>
-          <div class="card-body">
-            <div class="gap-callout">
-              <strong>Runtime Boundary:</strong> Verbal confirmation via microphone is Adam's only active confirmation path. Multi-channel remote approval API is not yet implemented. Sensitive actions require microphone voice confirmation.
-            </div>
-            <div class="empty-state">
-              <p>No remote approvals pending.</p>
-            </div>
-            <div class="action-buttons-disabled">
-              <button type="button" class="btn btn-disabled" disabled title="Feature unavailable in current runtime">Approve</button>
-              <button type="button" class="btn btn-disabled" disabled title="Feature unavailable in current runtime">Deny</button>
-            </div>
+            <ul class="boundary-list">
+              <li>
+                <strong>Verbal Confirmation Exclusivity:</strong>
+                <span>Sensitive desktop actions require voice confirmation through the microphone. WebUI cannot bypass spoken confirmation.</span>
+              </li>
+              <li>
+                <strong>Targeted Request Stop:</strong>
+                <span>WebUI Stop targets only the active WebUI-owned turn. If a microphone confirmation owns the action, Stop will decline ownership.</span>
+              </li>
+              <li>
+                <strong>Bounded ReAct Execution:</strong>
+                <span>Tasks run bounded single-turn ReAct loops. Durable task checkpointing and multi-channel remote approvals are future gates per codebase roadmap.</span>
+              </li>
+            </ul>
           </div>
         </div>
       </aside>
     </main>
   </div>
 
-  <!-- Auth Token Modal -->
+  <!-- Auth Token Modal Dialog -->
   <div id="authModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="authModalHeading">
     <div class="modal-card">
       <div class="modal-header">
@@ -375,7 +413,7 @@
           <label for="tokenInput">Bearer Token</label>
           <div class="input-with-toggle">
             <input type="password" id="tokenInput" placeholder="Enter webui.auth_token..." autocomplete="off">
-            <button type="button" id="toggleTokenVisibilityBtn" class="btn-input-toggle" aria-label="Toggle token visibility" title="Show/hide token">
+            <button type="button" id="toggleTokenVisibilityBtn" class="btn-input-toggle" aria-label="Toggle token visibility" title="Show or hide token">
               <svg viewBox="0 0 16 16" fill="currentColor" class="icon-toggle-pass" aria-hidden="true">
                 <path d="M16 8s-3-5.5-8-5.5S0 8 0 8s3 5.5 8 5.5S16 8 16 8zM1.173 8a13.133 13.133 0 0 1 1.66-2.043C4.12 4.668 5.88 3.5 8 3.5c2.12 0 3.879 1.168 5.168 2.457A13.133 13.133 0 0 1 14.828 8c-.058.087-.122.183-.195.288-.335.48-.83 1.12-1.465 1.755C11.879 11.332 10.119 12.5 8 12.5c-2.12 0-3.879-1.168-5.168-2.457A13.134 13.134 0 0 1 1.172 8z"/>
                 <path d="M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0z"/>

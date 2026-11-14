@@ -1,6 +1,7 @@
 import asyncio
 import heapq
 from enum import Enum
+from src.execution.background import spawn
 
 class SystemState(Enum):
     IDLE_LISTENING = "IDLE_LISTENING"
@@ -29,7 +30,7 @@ class PriorityAudioArbiter:
 
         if should_drain:
             # Drain asynchronously in background without holding _state_lock
-            asyncio.create_task(self._drain_notifications())
+            spawn(self._drain_notifications(), name="arbiter-drain")
 
     async def enqueue_notification(self, priority: int, message: str):
         """Enqueues a background notification and plays if idle."""
@@ -40,7 +41,7 @@ class PriorityAudioArbiter:
                 should_drain = True
 
         if should_drain:
-            asyncio.create_task(self._drain_notifications())
+            spawn(self._drain_notifications(), name="arbiter-drain")
 
     async def _drain_notifications(self):
         """Delivers pending notifications sequentially when idle, yielding locks between messages."""

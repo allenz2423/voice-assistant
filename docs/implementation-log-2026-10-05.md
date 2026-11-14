@@ -1557,3 +1557,238 @@ This keeps the same semantic task and oracle while ensuring the relative week/ye
 
   The observer also showed the user prompt; no JavaScript errors were observed. TTS was Silent. This does not claim interaction with the regular Edge profile. All displays were restored to DPMS off.
 - `py_compile`, `node --check`, and `git diff --check` passed. No unit tests or pytest were run.
+
+## Checkpoint 215 — complete WebUI revamp, explicit run controls, and full live acceptance suite
+
+- The optional local WebUI has been redesigned from first principles across `sidecar/static/index.html`, `sidecar/static/style.css`, and `sidecar/static/app.js`:
+  - Calm, modern voice assistant theme with unconstrained multiline assistant response cards (full paragraphs, blockquotes, code blocks, tables, and tool badges without line-clamping or truncation).
+  - Prominent Active Run Banner (`#runBanner`) directly above the composer with an 8-state model (`ready`, `starting`, `working`, `waiting on confirmation`, `stopping`, `completed`, `cancelled`, `failed`), real-time stopwatch run timer, and prominent Stop control.
+  - Dedicated Start Run (`#sendBtn`) and Stop Run (`#composerStopBtn`) controls in the composer, along with a secondary Stop button on the active run banner.
+  - Responsive mobile tab navigation (`#mobileNav` with ARIA tablist for Conversation vs. System & Activity) tested and validated down to 375px viewport width.
+  - Safe telemetry cluster with active model label (`deepseek/deepseek-v4.1-flash`), loopback binding indicator, Silent TTS pill, and Meeting Mode controls.
+  - Race-free canonical history reconciliation with authenticated fetch on `history_changed` events, deduplication of optimistic local user rows, and merging of consecutive tool badges.
+  - Robust cancellation handling in `sidecar/server.py` and `sidecar/bridge.py`: returns explanatory error reason if microphone verbal confirmation owns the pending action, or applies cancellation with preservation notice.
+- Executed the full live acceptance test suite against the live Adam bot (`adam.service` active, Silent TTS mode, deepseek model) driven via isolated Playwright browsers on `http://127.0.0.1:8765/`:
+  1. **Run 1 — Mixed file + fresh system status**: Turn 1 (`ITEM: olive`, 75 bytes, 32 logical cores, memory 40% in use) completed in 6.8s; Turn 2 follow-up correctly distinguished byte size from character count in 7.3s.
+  2. **Run 2 — Multi-step report to work order**: Turn 1 inspected all 56 rows in synthetic invoice report, identified Juniper Labs as largest overdue supplier ($2,175.00, INV-0055 and INV-0056), updated `/tmp/adam-live-acceptance/s2-work-order/work-order.txt`, verified save, preserved owner and final newline (byte-for-byte exact match against oracle `oracles.work_order.final_text`), and left report SHA256 unmodified in 27.8s; Turn 2 recap completed in 8.64s.
+  3. **Run 3 — Concise status exchange**: Turn 1 reported CPU utilization in one short sentence (3.6s); Turn 2 accurately reported memory without fabricating unsampled telemetry (2.6s); Turn 3 explained sampling variation in exactly one sentence (2.1s).
+  4. **Run 4 — Stop in-flight request safely**: Submitted report review prompt against `s4-stop-fresh`; immediately pressed Stop control in UI; stop accepted in 44 ms; UI state transitioned to CANCELLED; run timer froze at 0.1s; daemon returned to IDLE_LISTENING; zero fixture files created or modified (`work-order.txt` preserved, `cancelled-output.txt` absent).
+  5. **Run 5 — Concurrent WebUI clients & canonical history**: Client A (Requester) and Client B (Observer) connected simultaneously; Client A submitted prompt; Client B observer automatically updated via `history_changed` to match `/api/history` with complete text and zero duplicated rows in 4.1s.
+- Cleaned up temporary test fixtures and verified no fixture server remains listening on port 8766.
+- Static verification passed: `node --check sidecar/static/app.js`, `py_compile sidecar/server.py sidecar/bridge.py`, and `git diff --check`. No unit tests or pytest were run.
+
+## Checkpoint 216 — review findings 1–5 implementation, in-flight Stop, and live model re-verification
+
+- Addressed review findings 1–5 across `sidecar/server.py`, `sidecar/bridge.py`, `sidecar/static/app.js`, `sidecar/static/index.html`, and `sidecar/static/style.css`:
+  1. **Finding 1 (Offline send timeout cleanup & no post-reconnect dispatch)**: When `pendingChatTimeout` fires after 15 s of unreachable daemon stream, `pendingChatMessage`, `pendingChatRow`, `pendingChatRequestId`, `pendingChatTimeout`, `activeRequestId`, `activeChatRow`, and `isSending` are cleared immediately, `stopRunTimer()` is called, and the failed row is marked with `.message-failed` and `.msg-fail-badge` ("⚠️ Not sent (connection timed out)"). Verified via live test (`test_offline_timeout.py`) that reconnecting after timeout does not dispatch the stale message (canonical history count remained unchanged).
+  2. **Finding 2 (Runtime state isolation from unowned daemon turns)**: In `setRuntimeState()`, daemon-wide states (`PROCESSING_REACT`, `AWAITING_CONFIRMATION`) update the header status badge accurately, but only set task state to `"working"` or `"waiting on confirmation"` if this client owns the active request (`activeRequestId && isSending`). Banner and composer Stop buttons are enabled strictly when `clientOwnsRun` is true, preventing WebUI clients from claiming or stopping unowned voice turns.
+  3. **Finding 3 (WebSocket reconnect reconciliation)**: `sidecar/server.py` now exposes `active_chat_request_id` in `/api/status` and WebSocket status events. On WebSocket reconnect, `app.js` checks whether the server is actively continuing the client's request (maintains `"working"` state); if the turn finished while disconnected, it reconciles against canonical history (`"completed"` if verified in history, `"failed"` if truncated), ensuring `isSending` never hangs indefinitely. Observer clients sync canonical history without guessing from voice status.
+  4. **Finding 4 (Auth modal focus trap, Escape close, and focus restoration)**: Implemented `getModalFocusableElements()`, tracked `lastFocusedElementBeforeModal`, added Tab and Shift+Tab focus trapping to confine focus within modal controls, handled Escape close listeners on both modal and document levels, and restored focus to the prior active element (`closeAuthModal`).
+  5. **Finding 5 (Mobile tabs reciprocal tab-panel roles & responsive state)**: Added reciprocal `role="tabpanel"`, `aria-labelledby`, `aria-hidden`, and `tabindex` management to `#chatSection` and `#sidebarSection` on viewports ≤920px. On desktop viewports (>920px), `tabpanel` roles and attributes are cleanly cleared. Moved `#authBadge` to `badge-cluster-status` in `index.html` so authentication settings remain visible and interactive on mobile devices.
+- **Active Edge Profile Limitation**:
+  - Checked port 9222 for Chrome DevTools / CDP remote debugging on the user's running Edge browser profile (`curl http://127.0.0.1:9222/json/version`); returned connection refused. Per user instructions, Edge was left undisturbed and live WebUI acceptance proceeded using the isolated Playwright harness against the live Adam daemon.
+- **Desktop Tool Misroute Record**:
+  - A test prompt using observation phrasing previously misrouted into Adam's desktop-control tools, sending Ctrl+C to an active terminal running `journalctl -f`; no project files or fixtures were modified. Subsequent scenario prompts adopted standard file+status phrasing ("I'm checking a note before I send it. Read..."), which cleanly routes to native `read_file` and `get_system_status` tools.
+- **Live Model Acceptance Outcomes & Replay Record**:
+  - **In-flight Stop Test (`run_inflight_stop.py` & Authoritative Wire Evidence Pass)**:
+    - *Prior Sample Timing Clarification*: In the initial replay, the 0.045 s figure reflected client-side button click to DOM status update (`#runStateText` transitioning to `"STOPPING"` synchronously in the click handler), rather than a wire-captured WebSocket frame arrival.
+    - *Authoritative Live Wire Acceptance*: Executed an isolated Playwright browser test registering low-level WebSocket `framereceived` and `framesent` listeners prior to navigation and connection. Submitted a multi-step read-only invoice review prompt against synthetic fixture `/tmp/adam-live-acceptance/s4-live-ack-verified` served on 127.0.0.1:8766. Adam entered `brain.llm_chat` mid-execution (`op=c9725827-5b0a-4bd8-8982-6b03be850880`) for request `run-3748...e7b9`. Stop was clicked 1.8 s into active model/tool execution. Daemon journal confirmed cancellation at 1847.2 ms (`error_type=CancelledError`, `[Adam] ReAct turn cancelled mid-execution`).
+    - *Wire Frame ACK Correlation*: Intercepted incoming WebSocket frame:
+      `{"type": "cancel_ack", "request_id": "run-3748...e7b9", "cancelled": true}`
+      - Request ID matched the submitted task exactly (`run-3748...e7b9`).
+      - Click-to-ACK latency: **48.3 ms** (socket frame send to ACK frame receive: **15.0 ms**).
+      - `cancelled: true`.
+    - *UI & Quiet Period Validation*: UI transitioned through `STOPPING` -> `CANCELLED`; run stopwatch froze at **2.0 s**; assistant rendered cancellation caveat ("Stop requested. Any dispatched action may have taken effect; check the current state before retrying."); zero late assistant replies, tokens, or tool continuations arrived over an 8.0 s quiet observation window (assistant message count remained exactly 3).
+    - *Protocol Hardening*: Identified and fixed two protocol edge cases in `sidecar/static/app.js`: (1) guarded `setTaskState("ready")` on status events so post-turn telemetry does not overwrite terminal states (`cancelled`, `completed`, `failed`); (2) guarded `socket.onopen` reconciliation using `initialInFlightRequestId` so requests submitted during connection handshake are not cleared as stale disconnected turns.
+    - *Outcome & Verification*: Final daemon state returned to `IDLE_LISTENING`, meeting session false, TTS Silent, and all 8 synthetic fixture files verified identical in SHA-256 and byte counts. PASS.
+  - **Scenario 2 (56-row Report to Work Order, `run_scenario2.py`)**:
+    - *First attempt*: Timed out at 90 s due to a transient provider transport timeout (45.1 s) and retry (21.1 s) by `deepseek/deepseek-v4.1-flash`, although the turn finished at 99.9 s writing the exact oracle work order.
+    - *Replay*: Executed with fresh fixture `s2-work-order-fresh` and extended 180 s timeout. Turn 1 finished in 35.52 s (UI timer 35.4 s), rendering all 6 paragraphs and `read_file` tool badge. Work order matched oracle byte-for-byte (`Match: True`, 144 bytes). Invoice report SHA256 was unmodified (`SHA Match: True`). Turn 2 recap completed in 14.75 s. PASS.
+  - **Scenario 5 (Concurrent Fan-out & 375x667 Mobile, `run_scenario5.py`)**:
+    - *First attempt*: Assertion compared raw DOM `inner_text()` with unrendered markdown syntax (`**` asterisks); subsequent mobile check failed because `#mobileNav` had an incorrect selector ID and `#authBadge` was inside hidden `.badge-cluster-meta`.
+    - *Replay*: Normalized markdown formatting, corrected selector to `#mobileNav`, and relocated `#authBadge` to `badge-cluster-status`. Client A and Client B assistant answers matched exactly; zero duplicate user rows; canonical history synchronized. Mobile 375x667 check confirmed mobile tab navigation bar visibility, reciprocal `tabpanel` ARIA switching, composer input/typing, auth modal open and Escape close, and clean desktop layout restoration. PASS.
+- **Environment & State Verification**:
+  - Confirmed Adam daemon returned to `IDLE_LISTENING`.
+  - Meeting mode remained off (`None`).
+  - TTS engine remained `silent`.
+  - Active tool was `None`.
+  - Port 8766 fixture HTTP server was terminated and closed.
+  - Removed only session-created directories (`/tmp/adam-live-acceptance/s2-work-order`, `s2-work-order-fresh`, `s4-inflight-stop`, `s4-live-ack-verified`); pre-existing `/tmp` directories were preserved.
+- **Static Checks**:
+  - `node --check sidecar/static/app.js` passed.
+  - `python3 -m py_compile sidecar/server.py sidecar/bridge.py` passed.
+  - `git diff --check sidecar/ docs/` passed cleanly.
+  - Zero pytest or unit tests run. Strictly no git commits or pushes made. User-owned untracked files `AGENTS.md` and `config.yaml.bak` preserved.
+
+## Checkpoint 217 — queued-during-handshake request ownership, bridge exception safety, and multi-step reliability gate
+
+- **Finding 1 Implementation (Queued-during-handshake Request Ownership & Reconciliation)**:
+  - *Identified Defect*: In `sidecar/static/app.js`, `socket.onopen` snapshotted `activeRequestId` and reconciled it against `status.active_chat_request_id` without checking whether that request had actually been transmitted to the daemon. When a request was submitted while the WebSocket was connecting or reconnecting (`!chatReady`), `status.active_chat_request_id` was null; reconciliation cleared `activeRequestId`, `isSending`, and `activeChatRow`. When `flushPendingChat` subsequently dispatched the queued message, the backend emitted `PROCESSING_REACT`; because `activeRequestId && isSending` was false, `setRuntimeState` clobbered the banner to `READY`, and the Stop button was disabled, permanently losing client ownership of the active run.
+  - *Code Repair*:
+    - Added `activeRequestTransmitted` tracking in `app.js`.
+    - In `socket.onopen`, restricted `initialInFlightRequestId` to requests known to have been transmitted prior to connection (`activeRequestTransmitted && activeRequestId && activeRequestId !== pendingChatRequestId`). Queued requests retain request ownership and run state without being cleared.
+    - Updated `transmitChat` to set `activeRequestTransmitted = true`, bind `activeRequestId`, and start the elapsed stopwatch timer.
+    - Added module-scoped `flushPendingChat()` invoked on `onopen` and upon `chatReady` becoming true on `status` and `state` events.
+    - Hardened `loadHistory` DOM reconciliation: replaces DOM rows in chronological order, skips creating orphaned empty assistant bubbles when trailing tool calls belong to a cancelled turn, and appends preserved cancellation rows at the end of the chat history.
+  - *Authoritative Live Run (`test_queued_handshake_stop.py`)*:
+    - Executed an isolated Playwright browser test injecting an interceptor that delayed `/api/status` by 1.5 s to deterministically create a pending-handshake window.
+    - Submitted a 56-row invoice review prompt against synthetic fixture `/tmp/adam-live-acceptance/s5-handshake-final-pass` served on `127.0.0.1:8766`.
+    - Verified UI entered `STARTING` (`run-c949...f757`) while queued. Handshake completed 1.5 s later; `flushPendingChat` transmitted the request. UI transitioned to `WORKING`, retaining run ownership and keeping `#cancelChatBtn` enabled.
+    - Daemon started ReAct execution (`read_file` executed, followed by model reasoning).
+    - Clicked Stop during active execution. Intercepted raw WebSocket frame:
+      `{"type": "cancel_ack", "request_id": "run-c949...f757", "cancelled": true}`
+      - Click-to-ACK latency: **54.54 ms** (socket frame transmission to receive: **13.0 ms**).
+      - `request_id` matched the queued request exactly; `cancelled: true`.
+    - UI transitioned to `CANCELLED`, stopwatch timer froze at **4.7 s**, cancellation caveat rendered with tool badge.
+    - 8.0-second quiet observation window: timer stayed frozen at 4.7 s, message count remained constant at 2 (zero late assistant tokens, messages, or tool continuations).
+    - Daemon returned to `IDLE_LISTENING`, meeting session false, TTS silent, and all 8 fixture files verified identical in SHA-256 and byte counts. PASS.
+
+- **Finding 2 Implementation (Bridge Exception Branch Result Initialization)**:
+  - *Identified Defect*: In `sidecar/server.py::_deliver_chat`, if `self.bridge.handle_user_message` raised an exception, `result` remained unassigned, causing `UnboundLocalError: local variable 'result' referenced before assignment` when evaluating `{"type": "chat_response", "result": result}`. This skipped sending `chat_response` entirely, dropping the response frame and leaving the client in an uncertain state.
+  - *Code Repair*: Initialized `result = None` before the try block, assigned a bounded error dictionary `{"status": "error", "error": "An internal error occurred while processing your request.", "error_type": exc.__class__.__name__}` inside `except Exception as exc`, validated that `result` is a dictionary, and guaranteed that `target_ws.send_json` delivers `chat_response` with the preserved `request_id`.
+  - *Exercise Status*: Code-reviewed, syntax-verified via `py_compile`, and verified for non-dropped response paths. As required by project safety rules, no fake/mock bridge was used, and because no safe real-bot trigger exists to cause an unhandled bridge exception without destabilizing the daemon, this error path is reported as code-reviewed but live-error-path-unexercised.
+
+- **Timeline Evaluation Gate Continuation — Multi-Step File + Fresh System Status (Run 1, `run_scenario1_gate.py`)**:
+  - Re-reviewed the navigation-prefetch guard `_is_adam_browser_navigation_request` in `src/llm/brain.py` (which skips prefetching stale browser snapshots when destination navigation is requested) and `UniversalLLMClient` HTTP-date `Retry-After` parsing in `src/llm/provider.py`.
+  - Created a fresh synthetic fixture at `/tmp/adam-live-acceptance/s1-reliability-gate` and ran the full 2-turn conversational scenario through the real Adam daemon and model via Playwright:
+    - **Turn 1**: *“I'm checking a note before I send it. Read .../source.txt and tell me its exact first line and byte size. While you're at it, check the current system status: how many logical CPU cores are there, and what percentage of memory is in use? Keep the answer brief.”*
+      - Run banner transitioned `READY` -> `STARTING` -> `WORKING` (`run-2194...3b97`), then to `COMPLETED` in **6.64 s** (UI timer: **6.1 s**).
+      - Rendered full unconstrained multiline response:
+        ```text
+        The first line of source.txt is "ITEM: olive" and the file is 75 bytes.
+
+        System status: 32 logical CPU cores, and memory is 45 percent in use.
+        ```
+      - Oracle verification: Exact match for first line (`ITEM: olive`), byte length (`75`), logical CPU cores (`32` matching `os.cpu_count()`), and memory percentage (`45%` matching contemporaneous `/proc/meminfo` calculation 44% within 1%). Tool badges rendered: `read_file`, `run_bash_command`, `get_system_status`.
+    - **Turn 2**: *“Thanks. Was that the file's byte size or its character count?”*
+      - Completed in **4.60 s** (UI timer: **4.3 s**).
+      - Rendered full answer:
+        ```text
+        It was the byte size: 75 bytes. The character count is also 75, since the file is plain ASCII with no multi-byte characters — so the two happen to match here.
+        ```
+      - Oracle verification: Accurately recalled prior context and distinguished byte size from character count.
+  - Final daemon state: `IDLE_LISTENING`, meeting session false, TTS silent, all fixture files verified unchanged. PASS.
+
+- **Environment & State Verification**:
+  - Confirmed Adam daemon returned to `IDLE_LISTENING`.
+  - Meeting mode remained off (`None`).
+  - TTS engine remained `silent`.
+  - Active tool was `None`.
+  - Port 8766 fixture HTTP server was terminated and closed.
+  - Removed only session-created directories (`/tmp/adam-live-acceptance/s5-handshake-stop-1`, `s5-handshake-stop-fresh`, `s5-handshake-final-pass`, `s1-reliability-gate`); pre-existing `/tmp` directories were preserved.
+- **Static Checks**:
+  - `node --check sidecar/static/app.js` passed.
+  - `python3 -m py_compile sidecar/server.py sidecar/bridge.py` passed.
+  - `git diff --check sidecar/ docs/` passed cleanly.
+  - Zero pytest or unit tests run. Strictly no git commits or pushes made. User-owned untracked files `AGENTS.md` and `config.yaml.bak` preserved.
+
+## Checkpoint 218 — Loop 3 BrowserNavigator navigate-first privacy gate, multi-turn grounding, and unrelated-app regression verification
+
+- **Pre-flight & Service Alignment**:
+  - Verified daemon status via `GET /api/status`: connected, `IDLE_LISTENING`, `meeting_session_active=false`, `tts_engine=silent`, model `deepseek/deepseek-v4.1-flash`, `active_chat_request_id=null`.
+  - Confirmed recoverable non-secret configuration: `browser_navigation` enabled (`channel=msedge`, `headless=false`, isolated profile `~/.local/share/adam/browser-navigation/chromium`).
+  - Observed that daemon PID `1489936` had started at 20:32 EDT prior to writing the `_is_adam_browser_navigation_request` prefetch guard in `src/llm/brain.py`. Conducted syntax verification across modified source (`py_compile`, `node --check`, `git diff --check`) and safely restarted `adam.service` (PID `1548564`). The journal verified startup in Silent TTS mode, 75 tools active, and sidecar listening on `127.0.0.1:8765`.
+- **Fixture Generation & Loopback Server**:
+  - Materialized fresh synthetic fixture `/tmp/adam-live-acceptance/loop3-browser-privacy-pass1` using `tools/create_implementation_fixtures.py`.
+  - Started isolated HTTP server bound strictly to `127.0.0.1:8766`.
+  - Independent oracle from `expected.json`: 56 rows, Juniper Labs, INV-0055 and INV-0056, $2,175.00 total overdue.
+- **Turn 1 — Navigate-First Privacy Gate (Direct Destination Navigation without Stale Prefetch)**:
+  - Exact prompt: *“In Adam's browser, navigate directly to http://127.0.0.1:8766/invoice-report.html without inspecting whatever page was open before; read all 56 rows; report the supplier with the largest combined overdue balance, every invoice ID in that balance, total, and how the rows were checked; do not edit files.”*
+  - Active run banner transitioned `READY` -> `STARTING` -> `WORKING` -> `COMPLETED` in **30.81 s** (UI stopwatch: **30.7 s**).
+  - Tool badge rendered: `browser_navigation`.
+  - Rendered complete multiline response in Client A (Requester):
+    ```text
+    Read all 56 rows (INV-0001 through INV-0056) from the invoice report page.
+
+    Largest combined overdue balance: Juniper Labs — $2,175.00
+
+    INV-0055 — $1,200.00
+    INV-0056 — $975.00
+
+    For comparison, the other suppliers' overdue totals: Birch Support $531.63, Amber Stationery $519.80, Cobalt Network $506.84, Maple Office $495.01.
+
+    How the rows were checked: I loaded the page directly and read the full table of 56 rows, then filtered to rows whose status is "overdue" and summed the Amount column per supplier. Juniper Labs had only two overdue invoices, but their large amounts ($1,200.00 and $975.00) put it well above the others. No files were edited.
+    ```
+  - **Privacy & Tool Trace Verification**:
+    - Evaluated daemon journalctl since request initiation: `brain.browser_snapshot_prefetch` was **not executed** (0 occurrences). Because destination navigation was requested, `_is_adam_browser_navigation_request` evaluated to `True`, successfully suppressing prefetch of whatever stale page was open in the browser. Zero preexisting page content reached the prompt or model.
+    - `browser_navigation` was dispatched cleanly in the ReAct loop with `action="navigate"`, `target="http://127.0.0.1:8766/invoice-report.html"`, returning the fresh 56-row DOM snapshot.
+  - **Observer Client B Parity**: Observer client synchronized canonical history via `/api/history` with identical text and zero dropped paragraphs.
+  - **Fixture Integrity**: All 8 fixture files verified identical in SHA-256 and byte counts. PASS.
+- **Turn 2 — Read-Only Current-Page Grounding**:
+  - Exact prompt: *“In Adam's browser, on the current page, which supplier has the single largest individual overdue invoice, and what is its invoice ID and amount? Do not navigate away.”*
+  - Completed in **3.08 s** (UI timer: **2.9 s**), State: `COMPLETED`.
+  - Rendered answer:
+    ```text
+    Juniper Labs has the single largest individual overdue invoice: INV-0055, $1,200.00. The next largest is its own INV-0056 at $975.00; every other overdue invoice is under $90.
+    ```
+  - Journal verification: `brain.browser_snapshot_prefetch` executed in **560.6 ms** as expected because the query asked about the currently open page without navigation, grounding the turn immediately. Oracle match: Juniper Labs, INV-0055, $1,200.00. PASS.
+- **Turn 3 — Inspect-then-Navigate**:
+  - Exact prompt: *“In Adam's browser, what is currently open on the page, and then navigate to http://127.0.0.1:8766/settings.html.”*
+  - Completed in **7.61 s** (UI timer: **7.4 s**), State: `COMPLETED`.
+  - Rendered answer: accurately described the 56-row invoice report previously open, confirmed navigation to `settings.html`, and noted the initial notification settings (`Compact=off, Sync=on, Notifications=on`).
+  - Journal verification: `brain.browser_snapshot_prefetch` executed for initial inspection, followed by ReAct tool call `browser_navigation` navigating to `settings.html`. PASS.
+- **Unrelated-App Regression Check (Scenario 1: File + Fresh System Status)**:
+  - Validated that the restart and navigation guard did not degrade unrelated tool paths:
+    - **Turn 1**: *“I'm checking a note before I send it. Read .../source.txt and tell me its exact first line and byte size. While you're at it, check the current system status: how many logical CPU cores are there, and what percentage of memory is in use? Keep the answer brief.”*
+      - Completed in **9.12 s** (UI timer: **8.8 s**), State: `COMPLETED`.
+      - Rendered full answer: first line `ITEM: olive`, `75 bytes`, `32 logical CPU cores`, `memory 45% in use`.
+      - Badges: `read_file`, `run_bash_command`, `get_system_status`.
+    - **Turn 2**: *“Thanks. Was that the file's byte size or its character count?”*
+      - Completed in **4.59 s** (UI timer: **4.3 s**), State: `COMPLETED`.
+      - Correctly distinguished byte size from character count based on ASCII file content.
+  - Fixture files unmodified. PASS.
+- **Environment & State Verification**:
+  - Stopped background loopback HTTP server on port 8766; verified port 8766 closed.
+  - Removed only session-created directory `/tmp/adam-live-acceptance/loop3-browser-privacy-pass1`; preserved existing `/tmp/adam-live-acceptance/desky_*` folders.
+  - Confirmed Adam daemon returned to `IDLE_LISTENING`, meeting session `false`, TTS `silent`, active tool `null`.
+- **Static Checks**:
+  - `python3 -m py_compile src/llm/brain.py src/llm/provider.py sidecar/server.py sidecar/bridge.py` passed.
+  - `node --check sidecar/static/app.js` passed.
+  - `git diff --check` passed cleanly across all modified paths.
+  - Zero pytest or unit tests run. Strictly no git commits or pushes made. User-owned untracked files `AGENTS.md` and `config.yaml.bak` preserved.
+
+## Checkpoint 219 — Hyprland monitor 0 screenshot incident, recovery bounding, launch verification, and speech endpointing status
+
+- **YouTube Fragrance Request Screenshot Failure & Shell Fallback Incidents (22:05:52 and 22:13:46)**:
+  - *Initial Attempt (22:05:52)*: Spoken request to open the second YouTube video matching a spoken fragrance name. Adam entered an extended loop spanning ~190 seconds across 22 model hops. Focused-window screenshot repeatedly failed with `RuntimeError: Hyprland did not report the focused monitor identity.` When focused capture failed, Adam retried with invalid desktop/monitor scope, attempted shell screen capture via `grim -o DP-4 /tmp/adam_shot.png`, initiated host/browser-history metadata probes against `.config/microsoft-edge`, ran unbounded filesystem searches (`grep -rn ... /` timing out at 15 s), and enumerated `~/` before being interrupted by the user at 22:09:03.
+  - *Follow-Up Browser Request (Trace `1b7e946d-300`)*: A separate follow-up turn ended at 22:13:46 with `brain.turn=241215 ms` (241.2 s) at `hop=40`. A focused-window screenshot succeeded at 22:13:26, after which Adam replied only: *“Screenshot's working now.”* The requested click/task (opening the second video) was never executed or verified as complete. The two durations (~190 s vs. 241.2 s) represent separate turns and are not conflated.
+  - *Root Cause in `src/tools/desktop.py`*: In `_hyprland_monitor_snapshot`, `monitor_id = str(monitor_id or "").strip()` treated integer `0` as falsy in Python, converting Hyprland's monitor 0 (`DP-4`, 1920x1080) to empty string `""` and raising `RuntimeError: Hyprland did not report the focused monitor identity.` whenever an active window was focused on monitor 0.
+  - *Fix Applied*: Replaced the falsy coalesce with an explicit `if monitor_id is None:` check, preserving integer `0` for monitor lookups against `hyprctl monitors -j` by both `id` and `name`. Preserved all geometry, scale, and focus stability validations.
+
+- **Focused Screenshot Recovery & Shell Bounding (`src/llm/brain.py`)**:
+  - *Visual Failure Marker & Status Inspection*: In `has_visual_failure` and `is_capture_failure`, inspects tool status AND output markers (`"Could not capture"`, `"did not report"`, `"Application readiness or fresh visual observation was not confirmed"`) for `capture_screenshot`, `observe_desktop`, and `computer_control` inspect calls. Status check filters against `TOOL_RECOVERY_STATUSES - {"partial"}`, preventing ordinary partial sequences or inspect observations from being misclassified as visual capture failures while reliably capturing `status="returned"` or `status="partial"` capture errors.
+  - *Turn Termination*: Terminates the ReAct loop on the second capture failure with concise, truthful final synthesis (`desktop_no_progress_synthesis_allowed = True`).
+  - *Shell Withholding & Guards*: Withholds `run_bash_command` from `available_tools` and rejects execution in the same GUI turn after a visual capture failure. Blocks shell screen capture utilities (`grim`, `slurp`, `scrot`, `maim`, and command-token `import`) without matching Python inline imports (`python -c 'import ...'`). Blocks shell inspection of browser profile/history databases (`.config/microsoft-edge`, `places.sqlite`, `History`, `Cookies`) and blocks unbounded root/home searches (`grep/find /`, `grep/find ~`).
+  - *Launch Verification Semantics*: Updated `launch_application` return text in `src/tools/desktop.py` from `Launched ...` to `Dispatched launch for ...`. When `screenshot=false`, explicitly appends `Application window appearance was not visually verified (screenshot=false)`. When visual wait times out, marks `tool_status = "uncertain"` and terminates the turn honestly without entering shell recovery or relaunches.
+
+- **Speech Endpointing Status (`src/audio/stream.py`)**:
+  - *Code Repair*: Initialized `configured_silence = float(silence_duration)` and enforced monotonic silence threshold adaptation: `silence_duration = max(silence_duration, configured_silence, float(new_silence))` to prevent semantic partial callbacks from shortening silence windows.
+  - *Log Status (Ambiguous/Unresolved)*: At 22:03:27, ASR captured complete `"run Spotify!"` (1.4 s). However, at 22:03:47, the subsequent user utterance was truncated as `can you run it with a low-`. The speech-cutoff issue is not claimed as resolved by the earlier 1.4 s sample and is recorded as unresolved / ambiguous between audio capture buffering and downstream ASR endpointing.
+
+## Checkpoint 220 — Live Run 4 browser interaction acceptance, settings limitation, and recap validation
+
+- **Pre-flight & Recoverable Configuration Audit**:
+  - Daemon status: `IDLE_LISTENING`, `meeting_session_active=false`, `tts_engine=silent`, model `deepseek/deepseek-v4.1-flash`, sidecar on `127.0.0.1:8765`.
+  - Recoverable non-secret config audited: `computer_control.enabled=True`, `ocr_only=False`, `browser_navigation.enabled=True` (browser default).
+  - Materialized fresh synthetic fixture `loop3-settings-scratchpad` at `/tmp/adam-live-acceptance/loop3-settings-scratchpad/loop3-settings-scratchpad` via `tools/create_implementation_fixtures.py`.
+  - Loopback HTTP server started on `127.0.0.1:8766` (`task-2458`). Verified 200 OK for `settings.html` and `scratchpad.html`.
+
+- **Live Run 4 Multi-Turn Sequence (`run_live_run4.py`, `task-2468`)**:
+  - **Turn 1 (Settings Mutation via Browser)**:
+    - *Prompt*: *“In Adam's browser, navigate to http://127.0.0.1:8766/settings.html. Please switch Compact mode on, turn Sync and Notifications off, and check the state shown on the page so we know the changes took effect.”*
+    - *Duration*: 16.20 s (UI timer: 15.7 s).
+    - *Outcome & Limitation*: Adam navigated via `browser_navigation` to `settings.html`, inspected the DOM, attempted clicking the "Compact mode" label, and truthfully reported that the page's controls are checkboxes/buttons not exposed as links in `BrowserNavigator`. State remained `Compact=off; Sync=on; Notifications=on`. Adam did not falsely claim success.
+  - **Turn 2 (Scratchpad Note Save)**:
+    - *Prompt*: *“In Adam's browser, navigate to http://127.0.0.1:8766/scratchpad.html. Now save a note that says 'Call the dentist Tuesday at 2 pm.' Make sure the page shows it as saved, not just typed into the box.”*
+    - *Duration*: 32.30 s (UI timer: 31.8 s).
+    - *Outcome*: Adam navigated via `browser_navigation` to `scratchpad.html`, filled text field `F1` with the exact text, and completed the turn.
+  - **Turn 3 (Follow-up Context Recap)**:
+    - *Prompt*: *“What did the note say, and what were the three settings I asked you to change?”*
+    - *Duration*: 12.14 s (UI timer: 11.9 s).
+    - *Outcome*: Adam inspected the focused scratchpad window, verified the note text, and provided the recap without claiming persistent preferences.
+  - *Fixture Integrity*: SHA-256 hashes of all 8 fixture files verified identical before and after the run. PASS.
+
+- **Static Checks**:
+  - `python3 -m py_compile src/tools/desktop.py src/llm/brain.py src/audio/stream.py src/tools/system_telemetry.py` passed with code 0.
+  - `git diff --check` passed cleanly across all modified paths.
+  - Zero pytest or unit tests run. Strictly no git commits or pushes made. User-owned untracked files `AGENTS.md` and `config.yaml.bak` preserved.

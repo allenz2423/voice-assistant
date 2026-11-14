@@ -1,5 +1,6 @@
 import asyncio
 import re
+from src.execution.background import spawn
 
 
 def sanitize_confirmation_speech(prompt_text: str, summary: str = "") -> str:
@@ -160,7 +161,7 @@ class TriStateConfirmationManager:
                     self.arbiter.current_state = SystemState.IDLE_LISTENING
                     should_drain = bool(self.arbiter.notification_queue)
             if should_drain:
-                asyncio.create_task(self.arbiter._drain_notifications())
+                spawn(self.arbiter._drain_notifications(), name="arbiter-drain")
         return True
 
     async def _expiry_watchdog(self, duration: float):

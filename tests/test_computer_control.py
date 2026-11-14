@@ -17,6 +17,40 @@ def _png(width: int = 1000, height: int = 700) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", width, height) + b"\x08\x02\x00\x00\x00" + b"\x00\x00\x00\x00"
 
 
+def _tool_argv(args):
+    """Map a session-PATH-resolved executable (e.g. /usr/bin/xdotool) back to its tool name.
+
+    Controllers built with an explicit ``environ`` resolve every command through
+    that session's PATH, so argv[0] is absolute; tests assert on the tool name.
+    """
+    if isinstance(args, list) and args and isinstance(args[0], str) and args[0].startswith("/usr/bin/"):
+        return [args[0].rsplit("/", 1)[1], *args[1:]]
+    return args
+
+
+_SESSION_VARIABLES = (
+    "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK", "I3SOCK", "NIRI_SOCKET",
+    "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CURRENT_DESKTOP", "DESKTOP_SESSION",
+    "KDE_FULL_SESSION", "KDE_SESSION_VERSION", "GNOME_DESKTOP_SESSION_ID",
+)
+
+
+def _use_host_session(monkeypatch, session: dict[str, str]) -> None:
+    """Replace host display variables for an unscoped (environ=None) controller.
+
+    ydotool emits global uinput events, so the controller refuses Wayland mouse
+    input for an explicitly scoped ``environ``. Tests of the ordinary ydotool
+    path therefore run unscoped against a synthetic process environment.
+    """
+    from src.tools import desktop
+
+    for name in _SESSION_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in session.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(desktop, "ensure_gui_environment", lambda: None)
+
+
 def _valid_png(width: int = 1000, height: int = 700) -> bytes:
     output = BytesIO()
     Image.new("RGB", (width, height), "white").save(output, format="PNG")
@@ -25,7 +59,7 @@ def _valid_png(width: int = 1000, height: int = 700) -> bytes:
 
 def test_model_requested_screenshot_wait_is_capped_by_configured_app_delay(monkeypatch):
     waits = []
-    monkeypatch.setattr(computer, "screenshot_delay_for_focused_window", lambda *_args: 0.25)
+    monkeypatch.setattr(computer, "screenshot_delay_for_focused_window", lambda *_args, **_kwargs: 0.25)
     monkeypatch.setattr(computer.time, "sleep", waits.append)
     controller = computer.ComputerController(screenshot_fn=_png, screenshot_delay_seconds=0.25)
     controller._read_active_window_state = lambda: ("test-window", (0, 0, 1000, 700))
@@ -38,10 +72,10 @@ def test_model_requested_screenshot_wait_is_capped_by_configured_app_delay(monke
 
 def test_plain_browser_inspection_is_fast_but_app_transition_keeps_browser_wait(monkeypatch):
     waits = []
-    monkeypatch.setattr(computer, "screenshot_delay_for_focused_window", lambda *_args: 3.0)
+    monkeypatch.setattr(computer, "screenshot_delay_for_focused_window", lambda *_args, **_kwargs: 3.0)
     monkeypatch.setattr(computer.time, "sleep", waits.append)
     monkeypatch.setattr(computer, "wait_for_application_ready", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     controller = computer.ComputerController(
         screenshot_fn=_valid_png,
         runner=lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, stdout="", stderr=""),
@@ -99,7 +133,7 @@ def test_downscaled_model_image_coordinates_map_to_original_capture(monkeypatch)
 
 def test_ocr_only_follow_up_inspection_keeps_browser_wait(monkeypatch):
     waits = []
-    monkeypatch.setattr(computer, "screenshot_delay_for_focused_window", lambda *_args: 3.0)
+    monkeypatch.setattr(computer, "screenshot_delay_for_focused_window", lambda *_args, **_kwargs: 3.0)
     monkeypatch.setattr(computer.time, "sleep", waits.append)
     controller = computer.ComputerController(
         screenshot_fn=_valid_png,
@@ -390,10 +424,11 @@ def test_sequence_can_replace_text_after_an_ocr_targeted_current_value(monkeypat
             reads.append(image)
             return regions
 
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -440,10 +475,11 @@ def test_sequence_explains_linux_ctrl_a_replacement_failure_after_ocr_click(monk
         def read(self, _image):
             return [computer.OCRRegion("O1", "100", 0.99, 416, 419, 458, 451)]
 
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -515,10 +551,11 @@ def test_coordinate_mode_is_model_specific():
 
 
 def test_x11_actions_require_fresh_screenshot_and_use_xdotool(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -552,9 +589,10 @@ def test_x11_actions_require_fresh_screenshot_and_use_xdotool(monkeypatch):
 
 
 def test_click_reports_when_fresh_screenshot_is_visually_unchanged(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -576,9 +614,10 @@ def test_click_reports_when_fresh_screenshot_is_visually_unchanged(monkeypatch):
 
 
 def test_click_treats_changed_ocr_text_as_visible_progress(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -629,10 +668,11 @@ def test_missing_ocr_comparison_does_not_claim_that_the_screen_was_unchanged():
 
 
 def test_x11_type_shortcut_and_scroll_have_xdotool_counterparts(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -664,10 +704,11 @@ def test_x11_type_shortcut_and_scroll_have_xdotool_counterparts(monkeypatch):
 
 
 def test_sequence_allows_selected_field_click_then_typing(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -694,10 +735,11 @@ def test_sequence_allows_selected_field_click_then_typing(monkeypatch):
 
 
 def test_sequence_rejects_aggregate_text_over_limit_before_any_input(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -728,10 +770,11 @@ def test_sequence_rejects_aggregate_text_over_limit_before_any_input(monkeypatch
 
 
 def test_sequence_rejects_single_text_action_over_limit_before_click(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -814,10 +857,11 @@ def test_sequence_time_budget_is_checked_at_action_boundaries(monkeypatch):
 
 
 def test_sequence_pauses_before_reusing_geometry_after_a_click(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -847,10 +891,11 @@ def test_sequence_pauses_before_reusing_geometry_after_a_click(monkeypatch):
 
 
 def test_sequence_does_not_press_a_key_after_click_without_reobservation(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -875,10 +920,11 @@ def test_sequence_does_not_press_a_key_after_click_without_reobservation(monkeyp
 
 
 def test_sequence_allows_wait_step_and_captures_fresh_observation(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -912,10 +958,11 @@ def test_sequence_allows_wait_step_and_captures_fresh_observation(monkeypatch):
 
 
 def test_action_is_uncertain_if_post_action_focus_is_not_stable(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         commands.append(args)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
@@ -936,18 +983,19 @@ def test_action_is_uncertain_if_post_action_focus_is_not_stable(monkeypatch):
 
 
 def test_wayland_actions_use_ydotool_mouse_and_wtype_keyboard(monkeypatch):
+    _use_host_session(monkeypatch, {"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock", "DISPLAY": ":1"})
     available_commands = {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}
-    monkeypatch.setattr(computer.shutil, "which", lambda name: available_commands.get(name))
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: available_commands.get(name))
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         commands.append(args)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     controller = computer.ComputerController(
         screenshot_fn=_png,
         runner=runner,
-        environ={"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock", "DISPLAY": ":1"},
         ensure_wayland_daemon=lambda: True,
     )
     controller._read_active_window_state = lambda: ("sway:test-window", (0, 0, 1000, 700))
@@ -980,7 +1028,7 @@ def test_wayland_adapter_uses_session_identity_when_multiple_tools_are_installed
         "XDG_CURRENT_DESKTOP": "sway",
         "SWAYSOCK": "/run/user/1000/sway-ipc.sock",
     })
-    monkeypatch.setattr(computer.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
     assert controller._wayland_window_adapter() == "sway"
 
 
@@ -989,26 +1037,27 @@ def test_wayland_control_is_not_advertised_without_a_supported_window_adapter(mo
         "WAYLAND_DISPLAY": "wayland-1",
         "XDG_CURRENT_DESKTOP": "unknown",
     })
-    monkeypatch.setattr(computer.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
     assert not controller.available
 
 
 def test_normalized_1000_coordinates_are_scaled_to_screenshot_pixels(monkeypatch):
+    _use_host_session(monkeypatch, {"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock"})
     monkeypatch.setattr(
         computer.shutil,
         "which",
-        lambda name: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}.get(name),
+        lambda name, path=None: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}.get(name),
     )
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         commands.append(args)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     controller = computer.ComputerController(
         screenshot_fn=_png,
         runner=runner,
-        environ={"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock"},
         ensure_wayland_daemon=lambda: True,
         coordinate_mode="normalized_1000",
     )
@@ -1028,10 +1077,11 @@ def test_normalized_1000_coordinates_are_scaled_to_screenshot_pixels(monkeypatch
 
 
 def test_x11_drag_uses_a_held_mouse_button_and_current_snapshot(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -1060,18 +1110,19 @@ def test_x11_drag_uses_a_held_mouse_button_and_current_snapshot(monkeypatch):
 
 
 def test_wayland_window_drag_holds_detected_modifier(monkeypatch):
+    _use_host_session(monkeypatch, {"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock"})
     commands = []
     available = {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}
-    monkeypatch.setattr(computer.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: available.get(name))
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         commands.append(args)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     controller = computer.ComputerController(
         screenshot_fn=_png,
         runner=runner,
-        environ={"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock"},
         ensure_wayland_daemon=lambda: True,
         screenshot_delay_seconds=0,
     )
@@ -1096,17 +1147,17 @@ def test_wayland_window_drag_holds_detected_modifier(monkeypatch):
 
 
 def test_hyprland_drag_uses_real_relative_motion_and_corrects_acceleration(monkeypatch):
-    # This branch consults os.environ directly to confirm that Hyprland is active.
-    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", "instance")
+    _use_host_session(monkeypatch, {"WAYLAND_DISPLAY": "wayland-1", "HYPRLAND_INSTANCE_SIGNATURE": "instance"})
     commands = []
     cursor_states = iter([
         {"x": 100, "y": 100},   # Exact compositor-positioned drag start.
         {"x": 280, "y": 200},   # Relative movement overshot the requested x=300 by 20.
         {"x": 300, "y": 200},   # Feedback correction reaches the requested endpoint.
     ])
-    monkeypatch.setattr(computer.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: f"/usr/bin/{name}")
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         commands.append(args)
         if args[:3] == ["hyprctl", "activewindow", "-j"]:
             return subprocess.CompletedProcess(args, 0, stdout='{"at":[0,0],"size":[1000,700]}', stderr="")
@@ -1121,7 +1172,6 @@ def test_hyprland_drag_uses_real_relative_motion_and_corrects_acceleration(monke
     controller = computer.ComputerController(
         screenshot_fn=_png,
         runner=runner,
-        environ={"WAYLAND_DISPLAY": "wayland-1", "HYPRLAND_INSTANCE_SIGNATURE": "instance"},
         ensure_wayland_daemon=lambda: True,
         screenshot_delay_seconds=0,
     )
@@ -1137,8 +1187,60 @@ def test_hyprland_drag_uses_real_relative_motion_and_corrects_acceleration(monke
     assert ["ydotool", "click", "--next-delay", "60", "0x80"] in commands
 
 
+def test_scoped_wayland_session_refuses_global_ydotool_mouse_input(monkeypatch):
+    available = {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: available.get(name))
+    commands = []
+
+    def runner(args, **kwargs):
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    controller = computer.ComputerController(
+        screenshot_fn=_png,
+        runner=runner,
+        environ={"WAYLAND_DISPLAY": "wayland-1", "SWAYSOCK": "/run/user/1000/sway-ipc.sock"},
+        ensure_wayland_daemon=lambda: True,
+        screenshot_delay_seconds=0,
+    )
+    controller._read_active_window_state = lambda: ("sway:test-window", (0, 0, 1000, 700))
+    inspected = controller.run("inspect", screenshot_delay_seconds=0)
+    clicked = controller.run("click", snapshot_id=inspected.snapshot_id, x=99, y=200, screenshot_delay_seconds=0)
+
+    assert "explicitly scoped session" in clicked.message
+    assert not any("ydotool" in command[0] for command in commands)
+
+
+def test_scoped_x11_session_dispatches_tools_resolved_from_session_path(monkeypatch):
+    seen_paths = []
+
+    def which(name, path=None):
+        seen_paths.append(path)
+        return "/session/bin/xdotool" if name == "xdotool" else None
+
+    monkeypatch.setattr(computer.shutil, "which", which)
+    commands = []
+
+    def runner(args, **kwargs):
+        commands.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    controller = computer.ComputerController(
+        screenshot_fn=_png,
+        runner=runner,
+        environ={"XDG_SESSION_TYPE": "x11", "DISPLAY": ":1", "PATH": "/session/bin"},
+        screenshot_delay_seconds=0,
+    )
+    controller._read_active_window_state = lambda: ("x11:test-window", (0, 0, 1000, 700))
+    inspected = controller.run("inspect", screenshot_delay_seconds=0)
+    controller.run("click", snapshot_id=inspected.snapshot_id, x=10, y=10, screenshot_delay_seconds=0)
+
+    assert seen_paths and set(seen_paths) == {"/session/bin"}
+    assert ["/session/bin/xdotool", "mousemove", "10", "10"] in commands
+
+
 def test_failed_post_action_screenshot_is_not_retried_as_a_second_action(monkeypatch):
-    monkeypatch.setattr(computer.shutil, "which", lambda name: "/usr/bin/xdotool" if name == "xdotool" else None)
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     captures = 0
     commands = []
 
@@ -1150,6 +1252,7 @@ def test_failed_post_action_screenshot_is_not_retried_as_a_second_action(monkeyp
         return _png()
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args == ["xdotool", "getactivewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout="123", stderr="")
         if args[:3] == ["xdotool", "getactivewindow", "getwindowgeometry"]:
@@ -1180,7 +1283,7 @@ def test_normalized_coordinates_outside_zero_to_1000_are_rejected(monkeypatch):
     monkeypatch.setattr(
         computer.shutil,
         "which",
-        lambda name: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}.get(name),
+        lambda name, path=None: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}.get(name),
     )
     controller = computer.ComputerController(
         screenshot_fn=_png,
@@ -1203,12 +1306,13 @@ def test_snapshot_is_bound_to_the_focused_window(monkeypatch):
     monkeypatch.setattr(
         computer.shutil,
         "which",
-        lambda name: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}.get(name),
+        lambda name, path=None: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "swaymsg": "/usr/bin/swaymsg"}.get(name),
     )
     commands = []
     state = {"identity": "sway:window-1"}
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         commands.append(args)
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
@@ -1235,13 +1339,13 @@ def test_hyprland_shortcuts_use_compositor_dispatcher(monkeypatch):
     monkeypatch.setattr(
         computer.shutil,
         "which",
-        lambda name: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "hyprctl": "/usr/bin/hyprctl"}.get(name),
+        lambda name, path=None: {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "hyprctl": "/usr/bin/hyprctl"}.get(name),
     )
     from src.tools import desktop
 
     calls = []
 
-    def dispatch(legacy, args, *, lua_expression):
+    def dispatch(legacy, args, *, lua_expression, environ=None):
         calls.append((legacy, args, lua_expression))
         return subprocess.CompletedProcess(["hyprctl"], 0, stdout="ok\n", stderr="")
 
@@ -1249,6 +1353,7 @@ def test_hyprland_shortcuts_use_compositor_dispatcher(monkeypatch):
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args[:2] == ["hyprctl", "activewindow"]:
             return subprocess.CompletedProcess(args, 0, stdout='{"at":[0,0],"size":[1000,700]}', stderr="")
         commands.append(args)
@@ -1276,10 +1381,11 @@ def test_hyprland_shortcuts_use_compositor_dispatcher(monkeypatch):
 
 def test_wayland_click_is_limited_to_active_window_and_blocks_close_corner(monkeypatch):
     available_commands = {"ydotool": "/usr/bin/ydotool", "wtype": "/usr/bin/wtype", "hyprctl": "/usr/bin/hyprctl"}
-    monkeypatch.setattr(computer.shutil, "which", lambda name: available_commands.get(name))
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: available_commands.get(name))
     commands = []
 
     def runner(args, **kwargs):
+        args = _tool_argv(args)
         if args[:2] == ["hyprctl", "activewindow"]:
             return subprocess.CompletedProcess(
                 args, 0, stdout='{"at":[100,50],"size":[500,300]}', stderr=""
@@ -1307,7 +1413,8 @@ def test_wayland_click_is_limited_to_active_window_and_blocks_close_corner(monke
     assert commands == []
 
 
-def test_rejects_out_of_bounds_click_and_unsupported_key():
+def test_rejects_out_of_bounds_click_and_unsupported_key(monkeypatch):
+    monkeypatch.setattr(computer.shutil, "which", lambda name, path=None: "/usr/bin/xdotool" if name == "xdotool" else None)
     controller = computer.ComputerController(screenshot_fn=_png, environ={"DISPLAY": ":1"})
     controller._read_active_window_state = lambda: ("x11:test-window", (0, 0, 640, 480))
     inspected = controller.run("inspect")

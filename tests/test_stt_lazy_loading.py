@@ -54,6 +54,29 @@ def test_cpu_whisper_model_uses_bounded_thread_count(monkeypatch):
     })]
 
 
+def test_whisper_transcriber_uses_configured_beam_size(monkeypatch):
+    transcribe_calls = []
+
+    class FakeWhisperModel:
+        def __init__(self, _model_size, **_kwargs):
+            pass
+
+        def transcribe(self, audio, **kwargs):
+            transcribe_calls.append((audio, kwargs))
+            return [SimpleNamespace(text="recognized words", avg_logprob=-0.2)], None
+
+    monkeypatch.setattr("src.stt.transcriber._load_whisper_model_class", lambda _device: FakeWhisperModel)
+    transcriber = WhisperTranscriber(
+        model_size="small.en",
+        device="cpu",
+        compute_type="int8",
+        beam_size=5,
+    )
+
+    assert transcriber.transcribe(np.ones(3200, dtype=np.float32)) == "recognized words"
+    assert transcribe_calls[0][1]["beam_size"] == 5
+
+
 def test_cloud_stt_does_not_import_local_asr_runtime():
     repo_root = Path(__file__).resolve().parents[1]
     script = """
@@ -193,5 +216,6 @@ def test_cloud_wake_spotting_stays_on_local_fallback():
         device="cpu",
         device_index=0,
         compute_type="int8",
+        beam_size=1,
     )
     wake_model.transcribe.assert_called_once()

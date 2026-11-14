@@ -1,55 +1,140 @@
-// Adam WebUI Sidecar Client Script - Revamped Desktop Interface
+/**
+ * Adam WebUI Sidecar - Client Application
+ * Polished, Coherent, Responsive Assistant Interface
+ * Unified ReAct turns, explicit Start & Stop controls, and canonical history.
+ */
 
 (function () {
+  "use strict";
+
+  // DOM Elements - Navigation & Header
+  const mobileNav = document.getElementById("mobileNav");
+  const mobileTabChat = document.getElementById("mobileTabChat");
+  const mobileTabSidebar = document.getElementById("mobileTabSidebar");
+  const mainLayout = document.getElementById("mainLayout");
+  const chatSection = document.getElementById("chatSection");
+  const sidebarSection = document.getElementById("sidebarSection");
+
+  const connBadge = document.getElementById("connBadge");
+  const connText = document.getElementById("connText");
+  const stateBadge = document.getElementById("stateBadge");
+  const stateText = document.getElementById("stateText");
+  const modelBadge = document.getElementById("modelBadge");
+  const modelText = document.getElementById("modelText");
+  const headerMeetingBadge = document.getElementById("headerMeetingBadge");
+  const headerMeetingText = document.getElementById("headerMeetingText");
+  const ttsBadge = document.getElementById("ttsBadge");
+  const ttsText = document.getElementById("ttsText");
+  const authBadge = document.getElementById("authBadge");
+  const authText = document.getElementById("authText");
+  const hostText = document.getElementById("hostText");
+
+  // DOM Elements - Conversation & Messages
+  const chatMessages = document.getElementById("chatMessages");
+  const scrollToBottomBtn = document.getElementById("scrollToBottomBtn");
+  const clearChatBtn = document.getElementById("clearChatBtn");
+
+  // DOM Elements - Active Run Control Center
+  const runBanner = document.getElementById("runBanner");
+  const runStateBadge = document.getElementById("runStateBadge");
+  const runStateText = document.getElementById("runStateText");
+  const runIdText = document.getElementById("runIdText");
+  const runTimerText = document.getElementById("runTimerText");
+  const runProgressText = document.getElementById("runProgressText");
+  const cancelChatBtn = document.getElementById("cancelChatBtn");
+  const cancelBtnText = document.getElementById("cancelBtnText");
+
+  // Legacy status bar (kept for backward compatibility)
+  const statusBar = document.getElementById("statusBar");
+  const statusMessage = document.getElementById("statusMessage");
+
+  // DOM Elements - Task Composer
+  const chatForm = document.getElementById("chatForm");
+  const chatInput = document.getElementById("chatInput");
+  const sendBtn = document.getElementById("sendBtn");
+  const composerStopBtn = document.getElementById("composerStopBtn");
+
+  // DOM Elements - Sidebar & Controls
+  const meetingStartBtn = document.getElementById("meetingStartBtn");
+  const meetingStopBtn = document.getElementById("meetingStopBtn");
+  const meetingModeState = document.getElementById("meetingModeState");
+  const toolActivity = document.getElementById("toolActivity");
+  const toolActivityEmpty = document.getElementById("toolActivityEmpty");
+
+  const telemetryMode = document.getElementById("telemetryMode");
+  const telemetryModel = document.getElementById("telemetryModel");
+  const telemetryTools = document.getElementById("telemetryTools");
+  const telemetryTts = document.getElementById("telemetryTts");
+
+  // DOM Elements - Auth Modal
+  const authModal = document.getElementById("authModal");
+  const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
+  const tokenInput = document.getElementById("tokenInput");
+  const toggleTokenVisibilityBtn = document.getElementById("toggleTokenVisibilityBtn");
+  const authModalStatus = document.getElementById("authModalStatus");
+  const clearTokenBtn = document.getElementById("clearTokenBtn");
+  const saveTokenBtn = document.getElementById("saveTokenBtn");
+
+  // =========================================================================
+  // Application State
+  // =========================================================================
+
   let ws = null;
+  let wsGeneration = 0;
+  let wsConnecting = false;
   let reconnectTimer = null;
   let heartbeatTimer = null;
-  let wsConnecting = false;
-  let wsGeneration = 0;
-  let pendingChatMessage = null;
-  let pendingChatRow = null;
-  let pendingComposerRevision = null;
-  let pendingClearComposer = false;
-  let pendingChatTimeout = null;
+  let loadedRevision = null;
+
+  // Task Run state: "ready" | "starting" | "working" | "waiting on confirmation" | "stopping" | "completed" | "cancelled" | "failed"
+  let currentTaskState = "ready";
+  let activeRequestId = null;
+  let activeRequestTransmitted = false;
   let activeChatRow = null;
-  let chatRequestSequence = 0;
+  let activeRunTools = [];
+  let isSending = false;
   let chatReady = false;
   let chatStatusVerified = false;
   let chatHistoryVerified = false;
-  let uncertainHistoryRefresh = null;
-  let isSending = false;
-  let taskProgressTimer = null;
-  let taskProgressStartedAt = null;
+
+  // Timer & progress tracking
+  let taskStartedAt = null;
+  let taskElapsedInterval = null;
   let taskProgressMessage = "";
-  let taskProgressAwaitingConfirmation = false;
+
+  // Chat rows tracked per WebSocket connection
+  const chatRowsBySocket = new Map();
+  const liveTools = new Map();
+
+  // Pending queue for offline send
+  let pendingChatMessage = null;
+  let pendingChatRow = null;
+  let pendingChatRequestId = null;
+  let pendingChatTimeout = null;
+  let composerRevision = 0;
+
+  // History sync & snapshot
   let historyLoaded = false;
   let historyLoading = false;
   let historyLoadPromise = null;
+  let historySnapshot = null;
   let historyGeneration = 0;
   let historyReloadPending = false;
-  let historySnapshot = null;
   let historyUserMessageCounts = new Map();
-  let composerRevision = 0;
-  let historyRetryPromise = null;
-  let historyRetryAttempts = 0;
-  const MAX_HISTORY_RETRIES_PER_CONNECTION = 3;
-  let lastFocusedElement = null;
-  const liveTools = new Map();
-  const chatRowsBySocket = new WeakMap();
-  const loadedRevision = new URL(document.currentScript.src).searchParams.get("v");
 
-  // Token management
-  const STORAGE_KEY = "adam_webui_token";
+  // =========================================================================
+  // Auth Token Utilities
+  // =========================================================================
 
   function getStoredToken() {
-    return (localStorage.getItem(STORAGE_KEY) || "").trim();
+    return localStorage.getItem("adam_webui_auth_token") || "";
   }
 
   function setStoredToken(token) {
     if (token) {
-      localStorage.setItem(STORAGE_KEY, token.trim());
+      localStorage.setItem("adam_webui_auth_token", token);
     } else {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem("adam_webui_auth_token");
     }
   }
 
@@ -62,77 +147,12 @@
     return headers;
   }
 
-  // DOM Elements - Badges & Navigation
-  const connBadge = document.getElementById("connBadge");
-  const connText = document.getElementById("connText");
-  const stateBadge = document.getElementById("stateBadge");
-  const stateText = document.getElementById("stateText");
-  const hostText = document.getElementById("hostText");
-  const authBadge = document.getElementById("authBadge");
-  const authText = document.getElementById("authText");
+  // =========================================================================
+  // Helpers & Formatting
+  // =========================================================================
 
-  // Layout & Sections
-  const mainLayout = document.getElementById("mainLayout");
-  const chatSection = document.getElementById("chatSection");
-  const sidebarSection = document.getElementById("sidebarSection");
-  const mobileTabChat = document.getElementById("mobileTabChat");
-  const mobileTabSidebar = document.getElementById("mobileTabSidebar");
-
-  // Chat Elements
-  const chatMessages = document.getElementById("chatMessages");
-  const chatForm = document.getElementById("chatForm");
-  const chatInput = document.getElementById("chatInput");
-  const sendBtn = document.getElementById("sendBtn");
-  const statusBar = document.getElementById("statusBar");
-  const statusMessage = document.getElementById("statusMessage");
-  const cancelChatBtn = document.getElementById("cancelChatBtn");
-  const historyRetryButton = document.createElement("button");
-  historyRetryButton.type = "button";
-  historyRetryButton.className = "btn btn-secondary";
-  historyRetryButton.textContent = "Retry history";
-  historyRetryButton.setAttribute("aria-label", "Retry loading conversation history");
-  historyRetryButton.style.padding = "6px 10px";
-  historyRetryButton.style.fontSize = "0.75rem";
-  historyRetryButton.hidden = true;
-  statusBar.appendChild(historyRetryButton);
-  const clearChatBtn = document.getElementById("clearChatBtn");
-  const scrollToBottomBtn = document.getElementById("scrollToBottomBtn");
-
-  // Telemetry & Tool Activity Elements
-  const telemetryMode = document.getElementById("telemetryMode");
-  const telemetryModel = document.getElementById("telemetryModel");
-  const telemetryTools = document.getElementById("telemetryTools");
-  const toolActivity = document.getElementById("toolActivity");
-  const toolActivityEmpty = document.getElementById("toolActivityEmpty");
-
-  // Meeting Controls Elements
-  const meetingStartBtn = document.getElementById("meetingStartBtn");
-  const meetingStopBtn = document.getElementById("meetingStopBtn");
-  const meetingModeState = document.getElementById("meetingModeState");
-
-  // Auth Modal Elements
-  const authModal = document.getElementById("authModal");
-  const tokenInput = document.getElementById("tokenInput");
-  const saveTokenBtn = document.getElementById("saveTokenBtn");
-  const clearTokenBtn = document.getElementById("clearTokenBtn");
-  const closeAuthModalBtn = document.getElementById("closeAuthModalBtn");
-  const authModalStatus = document.getElementById("authModalStatus");
-  const toggleTokenVisibilityBtn = document.getElementById("toggleTokenVisibilityBtn");
-
-  // Format timestamp helper
-  function formatTime(isoStr) {
-    if (!isoStr) return new Date().toLocaleTimeString();
-    try {
-      const d = new Date(isoStr);
-      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    } catch {
-      return new Date().toLocaleTimeString();
-    }
-  }
-
-  // Safe HTML Escaping & Markdown Formatter
   function escapeHtml(str) {
-    if (!str) return "";
+    if (str === null || str === undefined) return "";
     return String(str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
@@ -141,49 +161,53 @@
       .replace(/'/g, "&#039;");
   }
 
-  function copyToClipboard(text, triggerEl) {
-    if (!text) return;
-    const doCopy = () => {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        return navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        try { document.execCommand("copy"); } catch {}
-        document.body.removeChild(ta);
-        return Promise.resolve();
-      }
-    };
-
-    doCopy()
-      .then(() => {
-        if (triggerEl) {
-          const originalContent = triggerEl.innerHTML;
-          triggerEl.classList.add("copied");
-          triggerEl.innerHTML = `
-            <svg viewBox="0 0 16 16" fill="currentColor" width="12" height="12" aria-hidden="true">
-              <path d="M13.854 3.646a.5.5 0 0 1 0 .708l-7 7a.5.5 0 0 1-.708 0l-3.5-3.5a.5.5 0 1 1 .708-.708L6.5 10.293l6.646-6.647a.5.5 0 0 1 .708 0z"/>
-            </svg>
-            <span>Copied!</span>
-          `;
-          setTimeout(() => {
-            triggerEl.innerHTML = originalContent;
-            triggerEl.classList.remove("copied");
-          }, 1800);
-        }
-      })
-      .catch(() => {});
+  function formatTime(isoStr) {
+    if (!isoStr) {
+      const now = new Date();
+      return now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    }
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return "Time unavailable";
+      return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    } catch {
+      return "Time unavailable";
+    }
   }
+
+  function formatDuration(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${mins}:${secs.toString().padStart(2, "0")}`;
+  }
+
+  function copyToClipboard(text, triggerBtn) {
+    if (!navigator.clipboard) return;
+    navigator.clipboard.writeText(text).then(() => {
+      const originalText = triggerBtn.innerHTML;
+      triggerBtn.innerHTML = `
+        <svg viewBox="0 0 16 16" fill="currentColor" width="12" height="12" aria-hidden="true">
+          <path d="M13.854 3.646a.5.5 0 0 1 0 .708l-7 7a.5.5 0 0 1-.708 0l-3.5-3.5a.5.5 0 1 1 .708-.708L6.5 10.293l6.646-6.647a.5.5 0 0 1 .708 0z"/>
+        </svg>
+        <span>Copied</span>
+      `;
+      setTimeout(() => {
+        triggerBtn.innerHTML = originalText;
+      }, 1600);
+    }).catch((err) => {
+      console.warn("Could not copy to clipboard:", err);
+    });
+  }
+
+  // =========================================================================
+  // Complete Multiline Markdown Rendering
+  // =========================================================================
 
   function renderFormattedMessage(rawText) {
     if (!rawText) return "";
     const escaped = escapeHtml(rawText);
 
-    // Extract code blocks first to protect their content
+    // Extract code blocks first to protect code content
     const codeBlocks = [];
     let processed = escaped.replace(/```([a-zA-Z0-9_-]*)[^\S\r\n]*\r?\n([\s\S]*?)```/g, (match, lang, code) => {
       const id = codeBlocks.length;
@@ -221,12 +245,11 @@
     // Inline code
     processed = processed.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
 
-    // Bold & Italics & Strikethrough
+    // Bold & Italics
     processed = processed.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     processed = processed.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    processed = processed.replace(/~~([^~]+)~~/g, "<del>$1</del>");
 
-    // Safe Markdown Links: [text](https://...)
+    // Markdown Links: [text](https://...)
     processed = processed.replace(
       /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
       '<a href="$2" class="msg-link" target="_blank" rel="noopener noreferrer">$1</a>'
@@ -235,7 +258,7 @@
     // Blockquotes (lines starting with &gt; )
     processed = processed.replace(/^&gt;\s+(.*)$/gm, "\n\n<blockquote>$1</blockquote>\n\n");
 
-    // Bullet points (lines starting with - or *)
+    // Bulleted lists (lines starting with - or *)
     processed = processed.replace(/^[-*]\s+(.*)$/gm, "<!--ul--><li>$1</li>");
     processed = processed.replace(/(?:<!--ul--><li>.*<\/li>(?:\n|$))+/g, (match) => {
       const items = match.replace(/<!--ul-->/g, "").trimEnd();
@@ -249,7 +272,7 @@
       return `\n\n<ol class="msg-list">\n${items}\n</ol>\n\n`;
     });
 
-    // Paragraphs and breaks
+    // Paragraphs and breaks: render every line and paragraph in full
     const blocks = processed.split(/\n{2,}/);
     processed = blocks
       .map((block) => {
@@ -273,7 +296,7 @@
       .filter(Boolean)
       .join("");
 
-    // Re-insert code blocks with header and copy button
+    // Re-insert code blocks with copy button
     processed = processed.replace(/@@CODE_BLOCK_(\d+)@@/g, (match, idx) => {
       const block = codeBlocks[Number(idx)];
       if (!block) return "";
@@ -281,7 +304,7 @@
       return `<div class="code-block-wrapper">
         <div class="code-block-header">
           <span class="code-lang-tag">${escapeHtml(langName)}</span>
-          <button type="button" class="btn-copy-code" title="Copy code" aria-label="Copy code snippet">
+          <button type="button" class="btn-copy-code" title="Copy code snippet" aria-label="Copy code">
             <svg viewBox="0 0 16 16" fill="currentColor" width="12" height="12" aria-hidden="true">
               <path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"/>
               <path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"/>
@@ -296,20 +319,23 @@
     return processed;
   }
 
-  // Scroll detection
+  // =========================================================================
+  // Scroll Detection & Auto-Scroll
+  // =========================================================================
+
   function isUserScrolledNearBottom() {
+    if (!chatMessages) return true;
     const threshold = 120;
     const pos = chatMessages.scrollTop + chatMessages.clientHeight;
     return chatMessages.scrollHeight - pos <= threshold;
   }
 
   function updateScrollButton() {
-    if (scrollToBottomBtn) {
-      if (isUserScrolledNearBottom()) {
-        scrollToBottomBtn.classList.add("hidden");
-      } else {
-        scrollToBottomBtn.classList.remove("hidden");
-      }
+    if (!scrollToBottomBtn || !chatMessages) return;
+    if (isUserScrolledNearBottom()) {
+      scrollToBottomBtn.classList.add("hidden");
+    } else {
+      scrollToBottomBtn.classList.remove("hidden");
     }
   }
 
@@ -319,12 +345,14 @@
 
   if (scrollToBottomBtn) {
     scrollToBottomBtn.addEventListener("click", () => {
-      chatMessages.scrollTo({ top: chatMessages.scrollHeight, behavior: "smooth" });
-      scrollToBottomBtn.classList.add("hidden");
+      if (chatMessages) {
+        chatMessages.scrollTo({ top: chatMessages.scrollHeight, behavior: "smooth" });
+        scrollToBottomBtn.classList.add("hidden");
+      }
     });
   }
 
-  // Delegate click for code snippet copy buttons
+  // Delegate click for code snippet copy
   document.addEventListener("click", (e) => {
     const copyCodeBtn = e.target.closest(".btn-copy-code");
     if (copyCodeBtn) {
@@ -338,13 +366,19 @@
     }
   });
 
-  // Append a message to the chat container
+  // =========================================================================
+  // Message Rendering in Conversation Stream
+  // =========================================================================
+
   function appendMessage(role, content, toolCalls, timestamp, options = {}) {
+    if (!chatMessages) return null;
     const wasNearBottom = isUserScrolledNearBottom();
     const row = document.createElement("div");
     row.className = `message-row message-${role}`;
+
     if (options.preserveOnHistoryRefresh) row.dataset.preserveOnHistoryRefresh = "true";
     if (options.outcomeUnknownFor) row.dataset.outcomeUnknownFor = options.outcomeUnknownFor;
+    if (options.requestId) row.dataset.chatRequestId = options.requestId;
 
     const header = document.createElement("div");
     header.className = "message-header";
@@ -352,11 +386,12 @@
     const avatarInline = document.createElement("span");
     avatarInline.className = `message-avatar-inline avatar-${role}`;
     avatarInline.setAttribute("aria-hidden", "true");
+
     if (role === "assistant") {
       avatarInline.innerHTML = `
         <svg viewBox="0 0 32 32" fill="none" class="avatar-svg">
-          <path d="M16 3.5L28 26.5H21.5L16 15L10.5 26.5H4L16 3.5Z" fill="currentColor"/>
-          <circle cx="16" cy="19" r="2.5" fill="var(--plasma-cyan)"/>
+          <rect x="4" y="4" width="24" height="24" rx="6" stroke="currentColor" stroke-width="2"/>
+          <path d="M10 21L16 9L22 21M12 17H20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         </svg>
       `;
     } else {
@@ -376,7 +411,6 @@
     if (options.timestampUnavailable) {
       time.textContent = "Time unavailable";
       time.title = "No source timestamp is available for this history message.";
-      time.setAttribute("aria-label", "Timestamp unavailable");
     } else {
       time.textContent = formatTime(timestamp);
     }
@@ -392,11 +426,11 @@
       if (role === "assistant") {
         body.innerHTML = renderFormattedMessage(content);
       } else {
-        body.textContent = content;
+        body.textContent = content; // User text preserves whitespace via CSS white-space: pre-wrap
       }
       row.appendChild(body);
 
-      // Assistant action bar (Copy message)
+      // Assistant action bar (Copy button)
       if (role === "assistant") {
         const actions = document.createElement("div");
         actions.className = "message-actions";
@@ -407,7 +441,7 @@
         copyBtn.title = "Copy message text";
         copyBtn.setAttribute("aria-label", "Copy message text");
         copyBtn.innerHTML = `
-          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="currentColor" width="12" height="12" aria-hidden="true">
             <path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"/>
             <path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"/>
           </svg>
@@ -419,6 +453,7 @@
       }
     }
 
+    // Tool call badges attached cleanly under assistant messages
     if (toolCalls && toolCalls.length > 0) {
       const toolContainer = document.createElement("div");
       toolContainer.className = "tool-calls-container";
@@ -429,7 +464,7 @@
         }
         const badge = document.createElement("span");
         badge.className = "tool-badge";
-        badge.innerHTML = `<span class="tool-bolt" aria-hidden="true">⚡</span> <span>${escapeHtml(String(toolName))}</span>`;
+        badge.innerHTML = `<span class="tool-bolt" aria-hidden="true">&#9889;</span> <span>${escapeHtml(String(toolName))}</span>`;
         toolContainer.appendChild(badge);
       });
       row.appendChild(toolContainer);
@@ -445,221 +480,283 @@
     return row;
   }
 
-  // Show live tool execution events
+  // =========================================================================
+  // Task Run State Management & Controls
+  // =========================================================================
+
+  function setTaskState(state, message = "", errorReason = "") {
+    currentTaskState = state;
+    if (runBanner) {
+      runBanner.className = `run-banner state-${state.replace(/\s+/g, "-")}`;
+    }
+
+    if (runStateBadge && runStateText) {
+      runStateBadge.className = `run-state-badge state-${state.replace(/\s+/g, "-")}`;
+      runStateText.textContent = state.toUpperCase();
+    }
+
+    if (runProgressText) {
+      if (message) {
+        runProgressText.textContent = message;
+      } else if (state === "ready") {
+        runProgressText.textContent = "Adam is ready for task instructions.";
+      } else if (state === "starting") {
+        runProgressText.textContent = "Initiating task run...";
+      } else if (state === "working") {
+        runProgressText.textContent = "Adam is reasoning and executing tools...";
+      } else if (state === "waiting on confirmation") {
+        runProgressText.textContent = "Awaiting verbal confirmation via microphone...";
+      } else if (state === "stopping") {
+        runProgressText.textContent = "Stop requested. Halting active task...";
+      } else if (state === "completed") {
+        runProgressText.textContent = "Task run completed.";
+      } else if (state === "cancelled") {
+        runProgressText.textContent = "Task run stopped.";
+      } else if (state === "failed") {
+        runProgressText.textContent = errorReason || "Task run failed.";
+      }
+    }
+
+    // Mirror to legacy status bar
+    if (statusBar && statusMessage) {
+      if (state === "ready" || state === "completed" || state === "cancelled") {
+        statusBar.classList.add("hidden");
+      } else {
+        statusBar.classList.remove("hidden");
+        statusMessage.textContent = runProgressText ? runProgressText.textContent : message;
+      }
+    }
+
+    // Update Start & Stop control buttons
+    const clientOwnsRun = Boolean(activeRequestId && isSending);
+    const isRunActive = (state === "starting" || state === "working" || state === "waiting on confirmation") && clientOwnsRun;
+    const isStopping = state === "stopping" && clientOwnsRun;
+
+    if (sendBtn) {
+      sendBtn.disabled = isRunActive || isStopping || !chatReady;
+    }
+
+    if (cancelChatBtn) {
+      cancelChatBtn.disabled = !isRunActive;
+      if (cancelBtnText) {
+        cancelBtnText.textContent = isStopping ? "Stopping…" : "Stop Run";
+      }
+    }
+
+    if (composerStopBtn) {
+      composerStopBtn.disabled = !isRunActive;
+      composerStopBtn.textContent = isStopping ? "Stopping…" : "Stop";
+    }
+
+    if (runIdText) {
+      runIdText.textContent = activeRequestId ? activeRequestId : "run-idle";
+    }
+  }
+
+  function startRunTimer() {
+    taskStartedAt = Date.now();
+    if (taskElapsedInterval) clearInterval(taskElapsedInterval);
+    if (runTimerText) runTimerText.textContent = "0:00";
+
+    taskElapsedInterval = setInterval(() => {
+      if (!taskStartedAt) return;
+      const elapsedSec = (Date.now() - taskStartedAt) / 1000;
+      if (runTimerText) {
+        runTimerText.textContent = formatDuration(elapsedSec);
+      }
+    }, 1000);
+  }
+
+  function stopRunTimer() {
+    if (taskElapsedInterval) {
+      clearInterval(taskElapsedInterval);
+      taskElapsedInterval = null;
+    }
+    if (taskStartedAt && runTimerText) {
+      const elapsedSec = ((Date.now() - taskStartedAt) / 1000).toFixed(1);
+      runTimerText.textContent = `${elapsedSec}s`;
+    }
+    taskStartedAt = null;
+  }
+
+  // Live tool execution feed in sidebar
   function showToolActivity(data) {
+    if (!toolActivity) return;
+    if (toolActivityEmpty) toolActivityEmpty.remove();
+
+    if (data.tool && !activeRunTools.includes(data.tool)) {
+      activeRunTools.push(data.tool);
+    }
+
     let row = liveTools.get(data.span_id);
     if (!row) {
-      if (toolActivityEmpty) toolActivityEmpty.hidden = true;
       row = document.createElement("div");
       row.className = "tool-activity-item";
-      const badge = document.createElement("span");
-      badge.className = "tool-badge";
-      row.appendChild(badge);
-      toolActivity.appendChild(row);
+      row.dataset.toolName = data.tool;
+      row.dataset.toolRunning = "true";
+      row.innerHTML = `
+        <span class="tool-name">&#9889; ${escapeHtml(data.tool)}</span>
+        <span class="tool-status-tag">running…</span>
+      `;
+      toolActivity.prepend(row);
       liveTools.set(data.span_id, row);
-      if (liveTools.size > 40) {
-        const oldest = liveTools.keys().next().value;
-        const oldRow = liveTools.get(oldest);
-        if (oldRow) oldRow.remove();
-        liveTools.delete(oldest);
+    }
+
+    if (data.phase === "finished") {
+      row.dataset.toolRunning = "false";
+      row.dataset.outcome = data.outcome || "ok";
+      const tag = row.querySelector(".tool-status-tag");
+      if (tag) {
+        const ms = data.duration_ms !== undefined && data.duration_ms !== null ? ` (${data.duration_ms}ms)` : "";
+        tag.textContent = `${data.outcome || "returned"}${ms}`;
+      }
+
+      // Update progress in run banner
+      if (currentTaskState === "working") {
+        setTaskProgressMessage(`Tool ${data.tool} finished (${data.duration_ms || 0}ms)`);
+      }
+    } else if (data.phase === "started") {
+      if (currentTaskState === "working") {
+        setTaskProgressMessage(`Executing tool: ${data.tool}…`);
       }
     }
-    const labels = {
-      returned: "Returned",
-      ok: "Returned",
-      failed: "Failed",
-      error: "Failed",
-      invalid_input: "Rejected",
-      timed_out: "Timed out",
-      cancelled: "Cancelled",
-      partial: "Partial",
-      uncertain: "Unconfirmed",
-    };
-    const running = data.phase === "started";
-    row.dataset.toolRunning = running ? "true" : "false";
-    row.dataset.toolName = data.tool;
-    row.dataset.outcome = running ? "running" : (data.outcome || "finished");
-
-    const outcome = running ? "Running" : (labels[data.outcome] || data.outcome || "Finished");
-    const duration = !running && data.duration_ms != null ? ` (${data.duration_ms} ms)` : "";
-    const badgeEl = row.querySelector(".tool-badge");
-    if (badgeEl) {
-      badgeEl.textContent = `⚡ ${data.tool} · ${outcome}${duration}`;
-    }
-    if (isSending) {
-      const message = running
-        ? `Adam is using ${data.tool}…`
-        : "Adam is processing the result…";
-      if (taskProgressStartedAt !== null) {
-        setTaskProgressMessage(message);
-      } else {
-        statusMessage.textContent = message;
-      }
-    }
-    toolActivity.scrollTop = toolActivity.scrollHeight;
   }
 
-  function clearTaskProgress() {
-    if (taskProgressTimer) {
-      clearInterval(taskProgressTimer);
-      taskProgressTimer = null;
-    }
-    taskProgressStartedAt = null;
-    taskProgressMessage = "";
-    taskProgressAwaitingConfirmation = false;
-  }
-
-  function setChatCancelState(active, stopping = false) {
-    if (!cancelChatBtn) return;
-    cancelChatBtn.hidden = !active;
-    cancelChatBtn.disabled = !active || stopping;
-    cancelChatBtn.innerHTML = stopping
-      ? "<span aria-hidden=\"true\">■</span><span>Stopping…</span>"
-      : "<span aria-hidden=\"true\">■</span><span>Stop</span>";
-  }
-
-  function renderTaskProgress() {
-    if (!isSending || taskProgressStartedAt === null || !taskProgressMessage) return;
-    if (taskProgressAwaitingConfirmation) {
-      statusMessage.textContent = "Adam is awaiting verbal confirmation (via mic)...";
-      return;
-    }
-    const elapsedSeconds = Math.floor((Date.now() - taskProgressStartedAt) / 1000);
-    statusMessage.textContent = elapsedSeconds > 0
-      ? `${taskProgressMessage} (${elapsedSeconds}s elapsed)`
-      : taskProgressMessage;
-  }
-
-  function setTaskProgressMessage(message) {
-    if (!isSending || taskProgressStartedAt === null) return;
-    taskProgressMessage = message;
-    renderTaskProgress();
-  }
-
-  function startTaskProgress() {
-    if (!isSending) return;
-    if (taskProgressStartedAt === null) {
-      taskProgressStartedAt = Date.now();
-      taskProgressMessage = "Adam is working on your request…";
-    }
-    if (!taskProgressTimer) {
-      taskProgressTimer = setInterval(renderTaskProgress, 10000);
-    }
-    renderTaskProgress();
-  }
-
-  // Show live turn, model request, retry, and recovery progress.
+  // Handle task_progress events from WebSocket
   function showTaskProgress(data) {
     if (!isSending) return;
     const count = Number.isInteger(data.attempt) && Number.isInteger(data.max_attempts)
       ? ` (${data.attempt}/${data.max_attempts})`
       : "";
+
     if (data.event === "turn.started") {
-      startTaskProgress();
+      setTaskProgressMessage("Adam began the task turn…");
     } else if (data.event === "llm.request_started") {
-      startTaskProgress();
-      setTaskProgressMessage("Sending a request to the model…");
+      setTaskProgressMessage("Querying model…");
     } else if (data.event === "llm.retrying") {
-      const reason = data.reason === "429" ? "rate limited the request" : "request failed";
+      const reason = data.reason === "429" ? "rate limited" : "request failed";
       setTaskProgressMessage(`Model ${reason}; retrying${count}…`);
     } else if (data.event === "brain.tool_recovery") {
-      setTaskProgressMessage(`A tool failed; asking Adam to recover safely${count}…`);
+      setTaskProgressMessage(`Tool recovery hop${count}…`);
     } else if (data.event === "brain.empty_completion_recovery") {
-      setTaskProgressMessage(`Adam received no usable model response; retrying${count}…`);
+      setTaskProgressMessage(`Empty model completion; retrying${count}…`);
     } else if (data.event === "brain.capability_recovery") {
-      setTaskProgressMessage(`Adam is re-checking available tools${count}…`);
+      setTaskProgressMessage(`Re-checking available tool capabilities${count}…`);
     } else if (data.event === "brain.long_task_progress") {
-      setTaskProgressMessage("Adam is still working on the current step…");
+      setTaskProgressMessage("Still working on the current task step…");
     }
   }
 
-  // Set connection UI badge state
+  function setTaskProgressMessage(msg) {
+    taskProgressMessage = msg;
+    if (runProgressText && (currentTaskState === "working" || currentTaskState === "starting")) {
+      runProgressText.textContent = msg;
+    }
+  }
+
+  // =========================================================================
+  // Telemetry & Status Badges
+  // =========================================================================
+
   function setConnectionStatus(connected, mode, extra) {
+    if (!connBadge || !connText) return;
     if (connected && mode === "daemon") {
-      connBadge.className = "badge badge-online";
+      connBadge.className = "status-badge status-online";
       connText.textContent = "Connected (Daemon)";
       connBadge.title = "Connected to live Adam daemon";
     } else if (connected) {
-      connBadge.className = "badge badge-online";
+      connBadge.className = "status-badge status-online";
       connText.textContent = "Connected (Loopback)";
       connBadge.title = "Connected to loopback server";
     } else {
-      connBadge.className = "badge badge-offline";
+      connBadge.className = "status-badge status-offline";
       connText.textContent = extra || "Disconnected";
       connBadge.title = extra || "Disconnected from Adam";
     }
   }
 
-  // Set runtime state UI badge & status bar
   function setRuntimeState(state) {
     const s = state || "IDLE";
-    if (s !== "IDLE_LISTENING") chatReady = false;
-    else if (
-      chatStatusVerified
-      && chatHistoryVerified
-      && ws?.readyState === WebSocket.OPEN
-      && !hasUncertainChatRows()
-    ) chatReady = true;
-    stateText.textContent = s;
-    taskProgressAwaitingConfirmation = s === "AWAITING_CONFIRMATION" && isSending;
-    if (s === "PROCESSING_REACT") {
-      stateBadge.className = "badge badge-state state-processing";
-      statusBar.classList.remove("hidden");
-      if (isSending && taskProgressStartedAt !== null) {
-        renderTaskProgress();
+    if (stateText) stateText.textContent = s;
+
+    if (s !== "IDLE_LISTENING") {
+      chatReady = false;
+    } else if (
+      chatStatusVerified &&
+      chatHistoryVerified &&
+      ws?.readyState === WebSocket.OPEN &&
+      !hasUncertainChatRows()
+    ) {
+      chatReady = true;
+    }
+
+    if (stateBadge) {
+      if (s === "PROCESSING_REACT") {
+        stateBadge.className = "status-badge state-processing";
+      } else if (s === "AWAITING_CONFIRMATION") {
+        stateBadge.className = "status-badge state-confirm";
+      } else if (s === "ASSISTANT_SPEAKING") {
+        stateBadge.className = "status-badge state-speaking";
+      } else if (s === "DISCONNECTED" || s === "OFFLINE") {
+        stateBadge.className = "status-badge status-offline";
       } else {
-        statusMessage.textContent = "Adam is reasoning and executing tools...";
+        stateBadge.className = "status-badge state-idle";
       }
-    } else if (s === "AWAITING_CONFIRMATION") {
-      stateBadge.className = "badge badge-state state-confirm";
-      statusBar.classList.remove("hidden");
-      statusMessage.textContent = "Adam is awaiting verbal confirmation (via mic)...";
-    } else if (s === "ASSISTANT_SPEAKING") {
-      stateBadge.className = "badge badge-state state-speaking";
-      statusBar.classList.remove("hidden");
-      statusMessage.textContent = "Adam is speaking...";
-    } else if (s === "DISCONNECTED" || s === "OFFLINE") {
-      stateBadge.className = "badge badge-state state-offline";
-      if (!isSending) {
-        statusBar.classList.add("hidden");
+    }
+
+    // Only update WebUI task/Stop state when THIS client owns an active WebUI request ID
+    if (activeRequestId && isSending) {
+      if (s === "PROCESSING_REACT") {
+        if (currentTaskState !== "stopping" && currentTaskState !== "waiting on confirmation") {
+          setTaskState("working");
+        }
+      } else if (s === "AWAITING_CONFIRMATION") {
+        setTaskState("waiting on confirmation", "Adam is awaiting verbal confirmation (via microphone)...");
       }
     } else {
-      stateBadge.className = "badge badge-state state-idle";
-      if (!isSending) {
-        statusBar.classList.add("hidden");
+      // This client does not own an active WebUI request.
+      if (!isSending && (currentTaskState === "working" || currentTaskState === "waiting on confirmation" || currentTaskState === "starting" || currentTaskState === "stopping")) {
+        setTaskState("ready");
       }
     }
   }
 
   function updateMeetingModeState(data) {
-    if (!meetingModeState) return;
-    const meetingState = data.meeting_session_active === true
-      ? "On"
-      : data.meeting_session_active === false ? "Off" : "Unknown";
-    if (meetingModeState.textContent !== meetingState) {
-      meetingModeState.textContent = meetingState;
+    const isAc = data.meeting_session_active === true;
+    const isOff = data.meeting_session_active === false;
+    const label = isAc ? "Active" : isOff ? "Off" : "Unknown";
+
+    if (meetingModeState) meetingModeState.textContent = label;
+    if (headerMeetingText) headerMeetingText.textContent = `Meeting: ${label}`;
+
+    if (headerMeetingBadge) {
+      headerMeetingBadge.className = isAc
+        ? "status-badge badge-meeting status-online"
+        : "status-badge badge-meeting";
     }
   }
 
-  // Update telemetry display
   function updateTelemetry(data) {
     if (loadedRevision && data.ui_revision && loadedRevision !== data.ui_revision) {
-      // Preserve a submitted turn; reload once it finishes to load the new UI.
-      if (!isSending && !chatInput.value.trim()) {
+      if (!isSending && !chatInput?.value.trim()) {
         window.location.reload();
         return;
       }
     }
+
     updateMeetingModeState(data);
+
     if (data.mode && telemetryMode) telemetryMode.textContent = data.mode;
-    if (data.model && telemetryModel) {
-      telemetryModel.textContent = data.model;
-      telemetryModel.title = data.tool_free_model
-        ? `Short generic chat route: ${data.tool_free_model}`
-        : "";
+    if (data.model) {
+      if (telemetryModel) telemetryModel.textContent = data.model;
+      if (modelText) modelText.textContent = data.model;
+    }
+    if (data.tts_engine) {
+      if (telemetryTts) telemetryTts.textContent = data.tts_engine;
+      if (ttsText) ttsText.textContent = `TTS: ${data.tts_engine}`;
     }
     if (data.tools_count !== undefined && telemetryTools) {
-      telemetryTools.textContent = `${data.tools_count} tools`;
+      telemetryTools.textContent = `${data.tools_count} tools available`;
     }
     if (data.host && hostText) {
       hostText.textContent = `${data.host}:${data.port || 8765}`;
@@ -669,22 +766,26 @@
     }
   }
 
-  // Update auth status display
+  // =========================================================================
+  // Auth Token API & Modal Handlers
+  // =========================================================================
+
   async function checkAuthStatus() {
     try {
       const res = await fetch("/api/auth/status", { headers: getAuthHeaders() });
       if (res.ok) {
         const data = await res.json();
+        if (!authBadge || !authText) return data;
         if (!data.auth_required) {
-          authBadge.className = "badge badge-auth badge-auth-off";
+          authBadge.className = "status-badge badge-auth badge-auth-off";
           authText.textContent = "Auth: Off (Loopback)";
           authBadge.title = "Authentication disabled (Loopback binding)";
         } else if (data.authenticated) {
-          authBadge.className = "badge badge-auth badge-auth-valid";
+          authBadge.className = "status-badge badge-auth badge-auth-valid";
           authText.textContent = "Auth: Active";
-          authBadge.title = "Session authenticated with valid token";
+          authBadge.title = "Session authenticated with valid Bearer token";
         } else {
-          authBadge.className = "badge badge-auth badge-auth-required";
+          authBadge.className = "status-badge badge-auth badge-auth-required";
           authText.textContent = "Auth: Required";
           authBadge.title = "Authentication token required. Click to configure.";
         }
@@ -696,7 +797,60 @@
     return null;
   }
 
-  // Load conversation history from API
+  let lastFocusedElementBeforeModal = null;
+
+  function getModalFocusableElements(container) {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter((el) => el.offsetParent !== null || el.offsetWidth > 0 || el.offsetHeight > 0);
+  }
+
+  function openAuthModal(msg) {
+    if (!authModal) return;
+    lastFocusedElementBeforeModal = document.activeElement;
+    authModal.classList.remove("hidden");
+    authModal.setAttribute("aria-hidden", "false");
+    if (authBadge) authBadge.setAttribute("aria-expanded", "true");
+
+    if (tokenInput) {
+      tokenInput.value = getStoredToken();
+      tokenInput.focus();
+    } else {
+      const focusable = getModalFocusableElements(authModal);
+      if (focusable.length) focusable[0].focus();
+    }
+
+    if (authModalStatus) {
+      if (msg) {
+        authModalStatus.textContent = msg;
+        authModalStatus.className = "auth-modal-status status-error";
+        authModalStatus.classList.remove("hidden");
+      } else {
+        authModalStatus.classList.add("hidden");
+      }
+    }
+  }
+
+  function closeAuthModal() {
+    if (!authModal || authModal.classList.contains("hidden")) return;
+    authModal.classList.add("hidden");
+    authModal.setAttribute("aria-hidden", "true");
+    if (authBadge) authBadge.setAttribute("aria-expanded", "false");
+
+    // Restore keyboard focus
+    if (lastFocusedElementBeforeModal && typeof lastFocusedElementBeforeModal.focus === "function") {
+      try { lastFocusedElementBeforeModal.focus(); } catch {}
+    } else if (authBadge) {
+      authBadge.focus();
+    }
+    lastFocusedElementBeforeModal = null;
+  }
+
+  // =========================================================================
+  // Conversation History Synchronization
+  // =========================================================================
+
   async function loadHistory(refresh = false, resolveUncertain = false) {
     if (historyLoaded && !refresh) return true;
     if (historyLoading) {
@@ -704,101 +858,101 @@
       const loaded = await historyLoadPromise;
       return Boolean(loaded && historyLoaded && historySnapshot !== null);
     }
+
     historyLoading = true;
     const gen = historyGeneration;
+
     const loadPromise = (async () => {
       let loaded = false;
       try {
         const res = await fetch("/api/history", { headers: getAuthHeaders() });
         if (gen === historyGeneration && res.status === 401) {
-          handleAuthRequired();
+          openAuthModal("Authentication required. Please enter your valid token.");
         } else if (gen === historyGeneration && res.ok) {
-        const data = await res.json();
-        if (gen !== historyGeneration) return false;
-        const messages = Array.isArray(data.messages) ? data.messages : [];
-        // Reconcile every sent optimistic row against user messages newly
-        // observed since the prior snapshot. There can be more than one: a
-        // request may have been sent, disconnected, and been followed by a
-        // second request queued for reconnect before history is refreshed.
-        if (resolveUncertain) {
-          chatMessages.querySelectorAll('.message-row[data-reconcile-with-history="true"]').forEach((row) => {
-            const optimisticText = row.querySelector(".message-body")?.textContent || "";
-            const baselineCount = Math.max(0, Number(row.dataset.historyBaselineCount) || 0);
-            let occurrence = 0;
-            let matchedIndex = -1;
-            for (let index = 0; index < messages.length; index++) {
-              if (messages[index].role !== "user" || String(messages[index].content || "") !== optimisticText) continue;
-              if (occurrence === baselineCount) {
-                matchedIndex = index;
-                break;
-              }
-              occurrence++;
-            }
-            let completedResponse = false;
-            if (matchedIndex >= 0) {
-              for (let index = matchedIndex + 1; index < messages.length; index++) {
-                if (messages[index].role === "user") break;
-                if (messages[index].role === "assistant" && String(messages[index].content || "").trim()) {
-                  completedResponse = true;
+          const data = await res.json();
+          if (gen !== historyGeneration) return false;
+          const messages = Array.isArray(data.messages) ? data.messages : [];
+
+          // Snapshot of canonical history
+          const snapshot = JSON.stringify(messages.map((m) => ({
+            role: m.role,
+            content: m.content,
+            tool_calls: m.tool_calls,
+            timestamp: m.timestamp,
+          })));
+
+          // Check if history actually changed or first load
+          if (!historyLoaded || snapshot !== historySnapshot) {
+            // Reconcile DOM:
+            const existingRows = chatMessages ? Array.from(chatMessages.querySelectorAll(".message-row")) : [];
+            const preservedRows = existingRows.filter((row) => row.dataset.preserveOnHistoryRefresh === "true");
+
+            // Remove all existing rows so canonical history is built in chronological order
+            existingRows.forEach((row) => row.remove());
+
+            // Check if there is a preserved cancelled assistant row
+            const preservedCancelledRow = preservedRows.find(
+              (r) => r.classList.contains("message-assistant") && r.dataset.preserveOnHistoryRefresh === "true"
+            );
+
+            // Append canonical messages from history
+            for (let i = 0; i < messages.length; i++) {
+              const m = messages[i];
+              // If message has tool_calls with empty content
+              if (m.role === "assistant" && (!m.content || !m.content.trim())) {
+                if (i + 1 < messages.length && messages[i + 1].role === "assistant" && messages[i + 1].content) {
+                  const combined = (messages[i + 1].tool_calls || []).concat(m.tool_calls || []);
+                  messages[i + 1].tool_calls = Array.from(new Set(combined));
+                  continue;
+                }
+                // If last message in history has tool_calls but no content (e.g. cancelled turn):
+                if (preservedCancelledRow) {
+                  // The preserved cancellation row will be appended at the end with its tool calls; skip duplicate empty bubble
+                  continue;
+                }
+                // For observer clients without a local cancellation row:
+                if (m.tool_calls && m.tool_calls.length > 0) {
+                  m.content = "Stop requested. Any dispatched action may have taken effect; check the current state before retrying.";
+                } else {
+                  continue;
                 }
               }
+
+              appendMessage(m.role, m.content, m.tool_calls, m.timestamp, {
+                timestampUnavailable: !m.timestamp,
+              });
             }
-            if (completedResponse) {
-              const requestId = row.dataset.chatRequestId;
-              row.remove();
-              if (requestId) {
-                chatMessages.querySelectorAll(".message-row").forEach((warning) => {
-                  if (warning.dataset.outcomeUnknownFor === requestId) warning.remove();
-                });
-              }
-              if (row === activeChatRow) activeChatRow = null;
-              row.dataset.historyRequestFound = "true";
-            } else if (matchedIndex >= 0) {
-              const requestId = row.dataset.chatRequestId;
-              chatMessages.querySelectorAll(".message-row").forEach((warning) => {
-                if (requestId && warning.dataset.outcomeUnknownFor === requestId) {
-                  warning.dataset.userAckRequired = "true";
+
+            // Append any preserved rows that are not redundant with canonical history
+            if (chatMessages) {
+              preservedRows.forEach((row) => {
+                if (row.classList.contains("message-user")) {
+                  const userText = row.querySelector(".message-body")?.textContent?.trim();
+                  const alreadyInHistory = messages.some((m) => m.role === "user" && String(m.content || "").trim() === userText);
+                  if (!alreadyInHistory) {
+                    chatMessages.appendChild(row);
+                  } else if (activeChatRow === row) {
+                    activeChatRow = null;
+                  }
+                } else if (row.classList.contains("message-assistant")) {
+                  chatMessages.appendChild(row);
                 }
               });
-              row.dataset.historyRequestFound = "true";
-              row.remove();
-              if (row === activeChatRow) activeChatRow = null;
-            } else {
-              row.dataset.historyRequestFound = "false";
             }
-            // Keep the reconciliation gate until the caller confirms with a
-            // fresh live status that the daemon is still idle.
-            row.dataset.historyCheckComplete = "true";
-          });
-        }
-        const snapshot = JSON.stringify(messages.map((m) => ({
-          role: m.role,
-          content: m.content,
-          tool_calls: m.tool_calls,
-          timestamp: m.timestamp,
-        })));
-        if (historyLoaded && snapshot !== historySnapshot) {
-          chatMessages.querySelectorAll(".message-row").forEach((row) => {
-            if (row.dataset.preserveOnHistoryRefresh !== "true") row.remove();
-          });
-        }
-        if (!historyLoaded || snapshot !== historySnapshot) {
-          messages.forEach((m) => {
-            appendMessage(m.role, m.content, m.tool_calls, m.timestamp, {
-              timestampUnavailable: !m.timestamp,
-            });
-          });
-        }
-        historySnapshot = snapshot;
-        historyUserMessageCounts = new Map();
-        for (const message of messages) {
-          if (message.role !== "user") continue;
-          const content = String(message.content || "");
-          historyUserMessageCounts.set(content, (historyUserMessageCounts.get(content) || 0) + 1);
-        }
-        historyLoaded = true;
-        loaded = true;
-        historyRetryButton.hidden = true;
+
+            historySnapshot = snapshot;
+          }
+
+          historyUserMessageCounts = new Map();
+          for (const message of messages) {
+            if (message.role === "user") {
+              const content = String(message.content || "");
+              historyUserMessageCounts.set(content, (historyUserMessageCounts.get(content) || 0) + 1);
+            }
+          }
+
+          historyLoaded = true;
+          loaded = true;
         }
       } catch (err) {
         console.warn("Could not load history:", err);
@@ -812,355 +966,90 @@
       }
       return loaded;
     })();
+
     historyLoadPromise = loadPromise;
     return await loadPromise;
   }
 
   function hasUncertainChatRows() {
+    if (!chatMessages) return false;
     return Boolean(chatMessages.querySelector(
       '.message-row[data-reconcile-with-history="true"], .message-row[data-user-ack-required="true"]'
     ));
   }
 
-  async function refreshUncertainHistoryWhileIdle(socket, generation) {
-    if (!hasUncertainChatRows()) return chatReady;
-    if (uncertainHistoryRefresh) return await uncertainHistoryRefresh;
+  // =========================================================================
+  // WebSocket Connection & Turn Serialization
+  // =========================================================================
 
-    chatReady = false;
-    chatStatusVerified = false;
-    chatHistoryVerified = false;
-    const refreshPromise = (async () => {
-      const historyReady = await loadHistory(true, true);
-      if (ws !== socket || generation !== wsGeneration || socket.readyState !== WebSocket.OPEN) return false;
-      chatHistoryVerified = historyReady;
-      const status = await fetchStatus();
-      if (ws !== socket || generation !== wsGeneration || socket.readyState !== WebSocket.OPEN) return false;
-      chatStatusVerified = Boolean(status?.connected);
-      const stillIdle = status?.system_state === "IDLE_LISTENING";
-      if (historyReady && chatStatusVerified && stillIdle) {
-        chatMessages.querySelectorAll('.message-row[data-reconcile-with-history="true"][data-history-check-complete="true"][data-history-request-found="false"]').forEach((row) => {
-          delete row.dataset.reconcileWithHistory;
-        });
-      }
-      chatReady = Boolean(
-        historyReady
-        && chatStatusVerified
-        && stillIdle
-        && !hasUncertainChatRows()
-      );
-      if (!chatReady) {
-        statusBar.classList.remove("hidden");
-        statusMessage.textContent = hasUncertainChatRows()
-          ? "Previous request outcome unknown; waiting for a final history and idle-state check."
-          : "Waiting for Adam to become idle and conversation history to refresh…";
-      }
-      return chatReady;
-    })();
-    uncertainHistoryRefresh = refreshPromise;
-    try {
-      return await refreshPromise;
-    } finally {
-      if (uncertainHistoryRefresh === refreshPromise) uncertainHistoryRefresh = null;
-    }
-  }
-
-  async function retryHistoryOnIdle(socket, generation) {
-    if (historyRetryPromise) return await historyRetryPromise;
-    if (historyRetryAttempts >= MAX_HISTORY_RETRIES_PER_CONNECTION) {
-      chatReady = false;
-      statusBar.classList.remove("hidden");
-      statusMessage.textContent = historyRetryNotice();
-      historyRetryButton.hidden = false;
-      return false;
-    }
-    historyRetryAttempts++;
-    chatReady = false;
-    chatStatusVerified = false;
-    const retryPromise = (async () => {
-      const historyReady = await loadHistory(true);
-      if (ws !== socket || generation !== wsGeneration || socket.readyState !== WebSocket.OPEN) return false;
-      chatHistoryVerified = historyReady;
-      if (!historyReady) return false;
-      const status = await fetchStatus();
-      if (ws !== socket || generation !== wsGeneration || socket.readyState !== WebSocket.OPEN) return false;
-      chatStatusVerified = Boolean(status?.connected);
-      if (status?.system_state !== "IDLE_LISTENING" || !chatStatusVerified) return false;
-      if (hasUncertainChatRows()) {
-        return await refreshUncertainHistoryWhileIdle(socket, generation);
-      }
-      chatReady = true;
-      return true;
-    })();
-    historyRetryPromise = retryPromise;
-    try {
-      const ready = await retryPromise;
-      if (!ready && historyRetryAttempts >= MAX_HISTORY_RETRIES_PER_CONNECTION) {
-        chatReady = false;
-        statusBar.classList.remove("hidden");
-        statusMessage.textContent = historyRetryNotice();
-        historyRetryButton.hidden = false;
-      }
-      return ready;
-    } finally {
-      if (historyRetryPromise === retryPromise) historyRetryPromise = null;
-    }
-  }
-
-  function historyRetryNotice() {
-    return hasUncertainChatRows()
-      ? "Conversation history is unavailable after retries. The previous request outcome is unknown; chat is paused. Retry history before continuing. Your draft is preserved."
-      : "Conversation history is unavailable after retries. Chat is paused until a canonical snapshot loads. Retry history to continue; your draft is preserved.";
-  }
-
-  function flushPendingChatForSocket(socket, generation) {
-    if (
-      !chatReady
-      || pendingChatMessage === null
-      || ws !== socket
-      || generation !== wsGeneration
-      || socket.readyState !== WebSocket.OPEN
-    ) return false;
-    const message = pendingChatMessage;
-    const row = pendingChatRow;
-    const revision = pendingComposerRevision;
-    const shouldClear = pendingClearComposer;
-    pendingChatMessage = null;
-    pendingChatRow = null;
-    pendingComposerRevision = null;
-    pendingClearComposer = false;
-    if (pendingChatTimeout) {
-      clearTimeout(pendingChatTimeout);
-      pendingChatTimeout = null;
-    }
-    if (!transmitChat(socket, message, row, revision, shouldClear)) return false;
-    statusMessage.textContent = "Adam is processing request...";
-    return true;
-  }
-
-  historyRetryButton.addEventListener("click", () => {
-    historyRetryButton.disabled = true;
-    historyRetryButton.hidden = true;
-    historyRetryAttempts = 0;
-    statusBar.classList.remove("hidden");
-    statusMessage.textContent = "Retrying conversation history; queued text remains unsent until history is verified…";
-    if (ws?.readyState === WebSocket.OPEN) {
-      const socket = ws;
-      const generation = wsGeneration;
-      retryHistoryOnIdle(socket, generation)
-        .then((ready) => {
-          if (ready) {
-            flushPendingChatForSocket(socket, generation);
-            return;
-          }
-          if (ws === socket && generation === wsGeneration && socket.readyState === WebSocket.OPEN) {
-            statusBar.classList.remove("hidden");
-            statusMessage.textContent = hasUncertainChatRows()
-              ? "Previous request outcome is still unknown. Chat remains paused; retry history after Adam is idle. Your draft is preserved."
-              : "History or idle status is still unavailable. Chat remains paused; retry when Adam is idle. Your draft is preserved.";
-            historyRetryButton.hidden = false;
-          }
-        })
-        .catch((err) => console.warn("Could not retry conversation history:", err))
-        .finally(() => { historyRetryButton.disabled = false; });
-    } else {
-      historyRetryButton.disabled = false;
-      connectWebSocket();
-    }
-  });
-
-  // Fetch status snapshot via HTTP
   async function fetchStatus() {
     try {
       const res = await fetch("/api/status", { headers: getAuthHeaders() });
-      if (res.status === 401) {
-        handleAuthRequired();
-        setConnectionStatus(false, "offline", "Auth Required");
-        return;
-      }
       if (res.ok) {
         const data = await res.json();
-        setConnectionStatus(data.connected, data.mode, data.connected ? null : "Disconnected (No Live Daemon)");
         updateTelemetry(data);
         return data;
-      } else {
-        setConnectionStatus(false, "offline", "Status Unavailable");
       }
-    } catch {
-      setConnectionStatus(false, "offline", "Offline");
+    } catch (err) {
+      console.warn("Could not fetch status:", err);
     }
     return null;
   }
 
-  function handleAuthRequired() {
-    authBadge.className = "badge badge-auth badge-auth-required";
-    authText.textContent = "Auth: Required";
-    if (!getStoredToken()) {
-      openAuthModal("Authentication token required to connect to Adam WebUI.");
-    }
-  }
-
-  // Focus trap & keyboard management for modal dialog
-  function getModalFocusableElements() {
-    return Array.from(
-      authModal.querySelectorAll(
-        'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-    );
-  }
-
-  function handleModalKeyDown(e) {
-    if (authModal.classList.contains("hidden")) return;
-
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closeAuthModal();
-      return;
-    }
-
-    if (e.key === "Tab") {
-      const focusables = getModalFocusableElements();
-      if (focusables.length === 0) {
-        e.preventDefault();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-
-      if (e.shiftKey) {
-        if (document.activeElement === first || !authModal.contains(document.activeElement)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else {
-        if (document.activeElement === last || !authModal.contains(document.activeElement)) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    }
-  }
-
-  function openAuthModal(msg) {
-    lastFocusedElement = document.activeElement;
-    setTokenVisibility(false);
-    tokenInput.value = getStoredToken();
-    if (msg) {
-      authModalStatus.textContent = msg;
-      authModalStatus.className = "auth-modal-status status-error";
-      authModalStatus.classList.remove("hidden");
-    } else {
-      authModalStatus.classList.add("hidden");
-    }
-    authBadge.setAttribute("aria-expanded", "true");
-    authModal.classList.remove("hidden");
-    document.addEventListener("keydown", handleModalKeyDown);
-    tokenInput.focus();
-  }
-
-  function closeAuthModal() {
-    setTokenVisibility(false);
-    authModal.classList.add("hidden");
-    authBadge.setAttribute("aria-expanded", "false");
-    document.removeEventListener("keydown", handleModalKeyDown);
-    if (lastFocusedElement && typeof lastFocusedElement.focus === "function") {
-      lastFocusedElement.focus();
-    }
-  }
-
-  function setTokenVisibility(visible) {
-    tokenInput.setAttribute("type", visible ? "text" : "password");
-    toggleTokenVisibilityBtn.setAttribute(
-      "aria-label",
-      visible ? "Hide token" : "Show token"
-    );
-  }
-
-  // Toggle token input password / text visibility
-  if (toggleTokenVisibilityBtn) {
-    toggleTokenVisibilityBtn.addEventListener("click", () => {
-      const isPassword = tokenInput.getAttribute("type") === "password";
-      setTokenVisibility(isPassword);
-    });
-  }
-
-  if (tokenInput) {
-    tokenInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        saveTokenBtn.click();
-      }
-    });
-  }
-
-  function clearComposerAfterSend(message, revision, shouldClear) {
-    if (!shouldClear || composerRevision !== revision || chatInput.value.trim() !== message) return;
-    chatInput.value = "";
-    chatInput.style.height = "auto";
-  }
-
-  function addOutcomeUnknownWarning(row) {
-    if (!row || row.dataset.chatSent !== "true") return;
-    row.dataset.reconcileWithHistory = "true";
-    const requestId = row.dataset.chatRequestId;
-    const warningExists = requestId && Array.from(chatMessages.querySelectorAll(".message-row"))
-      .some((warning) => warning.dataset.outcomeUnknownFor === requestId);
-    if (warningExists) return;
-    appendMessage(
-      "assistant",
-      "❌ Connection lost while Adam was processing this request. Outcome unknown; check the conversation history before retrying.",
-      null,
-      null,
-      { preserveOnHistoryRefresh: true, outcomeUnknownFor: requestId }
-    );
-  }
-
-  function markChatSendUncertain(row, socket) {
-    if (row) row.dataset.chatSent = "true";
-    addOutcomeUnknownWarning(row);
-    if (activeChatRow === row) activeChatRow = null;
-    isSending = false;
-    chatReady = false;
-    clearTaskProgress();
-    sendBtn.disabled = false;
-    setChatCancelState(false);
-    statusBar.classList.remove("hidden");
-    statusMessage.textContent = "The connection changed while sending. Outcome unknown; your draft is unchanged. Check history before retrying.";
-    try { socket.close(); } catch {}
-  }
-
-  function transmitChat(socket, message, row, revision, shouldClear) {
+  function transmitChat(socket, message, row, requestId) {
     if (row) {
       row.dataset.historyBaselineCount = String(historyUserMessageCounts.get(message) || 0);
     }
     try {
       socket.send(JSON.stringify({
-        type: "chat", message, request_id: row?.dataset.chatRequestId,
+        type: "chat",
+        message: message,
+        request_id: requestId,
       }));
-    } catch {
-      markChatSendUncertain(row, socket);
+    } catch (err) {
+      console.error("Failed to transmit chat via WebSocket:", err);
+      activeRequestTransmitted = false;
+      setTaskState("failed", "Could not send message over WebSocket.", err.message);
       return false;
     }
+
+    activeRequestId = requestId;
+    isSending = true;
+    activeRequestTransmitted = true;
+    activeChatRow = row;
     if (row) {
       row.dataset.chatSent = "true";
       chatRowsBySocket.set(socket, row);
-      setChatCancelState(true);
     }
-    clearComposerAfterSend(message, revision, shouldClear);
+    setTaskState("working");
+    startRunTimer();
     return true;
   }
 
-  // Initialize WebSocket connection
+  function flushPendingChat() {
+    if (!pendingChatMessage || !chatReady || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const msg = pendingChatMessage;
+    const row = pendingChatRow;
+    const reqId = pendingChatRequestId;
+    pendingChatMessage = null;
+    pendingChatRow = null;
+    pendingChatRequestId = null;
+    if (pendingChatTimeout) {
+      clearTimeout(pendingChatTimeout);
+      pendingChatTimeout = null;
+    }
+    transmitChat(ws, msg, row, reqId);
+  }
+
   async function connectWebSocket(force = false) {
     if (!force && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     if (!force && wsConnecting) return;
-    clearTaskProgress();
+
     const generation = ++wsGeneration;
     wsConnecting = true;
     chatReady = false;
     chatStatusVerified = false;
     chatHistoryVerified = false;
-    historyRetryPromise = null;
-    historyRetryAttempts = 0;
 
     if (ws) {
       try { ws.close(); } catch {}
@@ -1182,7 +1071,7 @@
         if (generation !== wsGeneration) return;
         if (!response.ok) {
           wsConnecting = false;
-          handleAuthRequired();
+          openAuthModal("Auth token was rejected. Please re-enter.");
           setConnectionStatus(false, "offline", "Auth Required");
           return;
         }
@@ -1193,6 +1082,7 @@
         return;
       }
     }
+
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsUrl = `${protocol}//${window.location.host}/api/ws`;
 
@@ -1204,18 +1094,24 @@
       setConnectionStatus(false, "offline", "Connection Failed");
       return;
     }
+
     const socket = ws;
-    const flushPendingChat = () => flushPendingChatForSocket(socket, generation);
 
     socket.onopen = async () => {
       if (ws !== socket || generation !== wsGeneration) return;
+      // Only reconcile an in-flight request if it was actually transmitted to the daemon
+      // before this connection/reconnect. A request queued while connecting/reconnecting
+      // has not been sent yet and must retain ownership through transmitChat.
+      const initialInFlightRequestId = (activeRequestTransmitted && activeRequestId && activeRequestId !== pendingChatRequestId)
+        ? activeRequestId
+        : null;
       wsConnecting = false;
       if (reconnectTimer) {
         clearInterval(reconnectTimer);
         reconnectTimer = null;
       }
 
-      // Keep protocol heartbeat alive
+      // Heartbeat ping
       heartbeatTimer = setInterval(() => {
         if (ws === socket && socket.readyState === WebSocket.OPEN) {
           try {
@@ -1228,37 +1124,66 @@
       const historyReady = await loadHistory(true);
       if (ws !== socket || generation !== wsGeneration || socket.readyState !== WebSocket.OPEN) return;
       chatHistoryVerified = historyReady;
+
       const status = await fetchStatus();
       if (ws !== socket || generation !== wsGeneration || socket.readyState !== WebSocket.OPEN) return;
       checkAuthStatus();
       chatStatusVerified = Boolean(status?.connected);
+
       chatReady = Boolean(
-        historyReady
-        && chatStatusVerified
-        && status.system_state === "IDLE_LISTENING"
-        && !hasUncertainChatRows()
+        historyReady &&
+        chatStatusVerified &&
+        status.system_state === "IDLE_LISTENING" &&
+        !hasUncertainChatRows()
       );
-      if (
-        !historyReady
-        && chatStatusVerified
-        && status.system_state === "IDLE_LISTENING"
-      ) {
-        await retryHistoryOnIdle(socket, generation);
+
+      // Reconcile client-owned in-flight request after reconnect
+      if (initialInFlightRequestId && activeRequestId === initialInFlightRequestId && isSending) {
+        if (status?.active_chat_request_id === activeRequestId) {
+          // Daemon is actively continuing this client's request
+          setTaskState("working", "Reconnected. Adam is continuing your task…");
+        } else {
+          // Daemon finished the turn while disconnected. Reconcile with canonical history:
+          let verifiedInHistory = false;
+          if (historySnapshot) {
+            try {
+              const msgs = JSON.parse(historySnapshot);
+              const userText = activeChatRow ? activeChatRow.querySelector(".message-body")?.textContent?.trim() : null;
+              for (let i = msgs.length - 1; i >= 0; i--) {
+                if (msgs[i].role === "user" && userText && String(msgs[i].content || "").trim() === userText) {
+                  const hasAsstResponse = msgs.slice(i + 1).some(m => m.role === "assistant" && String(m.content || "").trim());
+                  if (hasAsstResponse) {
+                    verifiedInHistory = true;
+                  }
+                  break;
+                }
+              }
+            } catch (err) {
+              console.warn("History parse error during reconnect reconciliation:", err);
+            }
+          }
+
+          stopRunTimer();
+          isSending = false;
+          activeRequestId = null;
+          activeRequestTransmitted = false;
+          if (activeChatRow) {
+            delete activeChatRow.dataset.preserveOnHistoryRefresh;
+            delete activeChatRow.dataset.optimisticChatMessage;
+            activeChatRow = null;
+          }
+
+          if (verifiedInHistory) {
+            setTaskState("completed", "Task run completed while reconnecting.");
+          } else {
+            setTaskState("failed", "Connection interrupted before task completed.");
+          }
+        }
+      } else if (!isSending) {
+        setTaskState(chatReady ? "ready" : currentTaskState);
       }
-      if (
-        chatHistoryVerified
-        && chatStatusVerified
-        && status.system_state === "IDLE_LISTENING"
-        && hasUncertainChatRows()
-      ) {
-        await refreshUncertainHistoryWhileIdle(socket, generation);
-      }
-      if (!chatReady) {
-        statusBar.classList.remove("hidden");
-        statusMessage.textContent = chatMessages.querySelector('.message-row[data-reconcile-with-history="true"]')
-          ? "Previous request outcome unknown; waiting for Adam to become idle and history to refresh."
-          : "Waiting for Adam to become idle and conversation history to refresh…";
-      }
+
+      // If pending message was queued during reconnect/handshake, flush it
       flushPendingChat();
     };
 
@@ -1266,142 +1191,98 @@
       if (ws !== socket || generation !== wsGeneration) return;
       try {
         const data = JSON.parse(event.data);
+
         if (data.type === "pong") {
-          // Heartbeat ack
           return;
-        } else if (data.type === "meeting_status") {
-          updateMeetingModeState(data);
         } else if (data.type === "status") {
           updateTelemetry(data);
           setConnectionStatus(data.connected, data.mode, data.connected ? null : "Disconnected (No Live Daemon)");
           chatStatusVerified = Boolean(data.connected);
-          if (!chatStatusVerified) {
-            chatReady = false;
-          } else if (data.system_state === "IDLE_LISTENING" && hasUncertainChatRows()) {
-            chatReady = false;
-            refreshUncertainHistoryWhileIdle(socket, generation).catch((err) => {
-              console.warn("Could not reconcile chat history after reconnect:", err);
-            }).then(() => flushPendingChat());
-          } else if (data.system_state === "IDLE_LISTENING" && !chatHistoryVerified) {
-            chatReady = false;
-            retryHistoryOnIdle(socket, generation).catch((err) => {
-              console.warn("Could not reload conversation history after reconnect:", err);
-            }).then(() => flushPendingChat());
-          } else if (
-            chatHistoryVerified
-            && data.system_state === "IDLE_LISTENING"
-            && socket.readyState === WebSocket.OPEN
-            && !hasUncertainChatRows()
-          ) chatReady = true;
-          flushPendingChat();
+          if (chatStatusVerified && chatHistoryVerified && data.system_state === "IDLE_LISTENING") {
+            chatReady = true;
+            if (!isSending && (currentTaskState === "working" || currentTaskState === "starting" || currentTaskState === "stopping" || currentTaskState === "waiting on confirmation")) {
+              setTaskState("ready");
+            }
+            flushPendingChat();
+          }
         } else if (data.type === "history_changed") {
-          // Another WebSocket client may have completed a chat. Refresh from
-          // the canonical API so all open UI clients show the shared transcript.
+          // Another client or backend completed a turn. Synchronize canonical history.
           loadHistory(true).catch((err) => {
-            console.warn("Could not refresh conversation history:", err);
+            console.warn("Could not reload history on history_changed:", err);
           });
         } else if (data.type === "state") {
           setRuntimeState(data.system_state);
-          if (data.system_state === "IDLE_LISTENING" && hasUncertainChatRows()) {
-            chatReady = false;
-            refreshUncertainHistoryWhileIdle(socket, generation).catch((err) => {
-              console.warn("Could not reconcile chat history after reconnect:", err);
-            }).then(() => flushPendingChat());
-          } else if (
-            data.system_state === "IDLE_LISTENING"
-            && chatStatusVerified
-            && !chatHistoryVerified
-          ) {
-            chatReady = false;
-            retryHistoryOnIdle(socket, generation).catch((err) => {
-              console.warn("Could not reload conversation history after reconnect:", err);
-            }).then(() => flushPendingChat());
-          } else if (
-            data.system_state === "IDLE_LISTENING"
-            && chatStatusVerified
-            && chatHistoryVerified
-            && socket.readyState === WebSocket.OPEN
-            && !hasUncertainChatRows()
-          ) {
-            chatReady = true;
+          if (data.system_state === "IDLE_LISTENING" && chatReady) {
+            flushPendingChat();
           }
-          flushPendingChat();
         } else if (data.type === "tool_activity") {
           showToolActivity(data);
         } else if (data.type === "task_progress") {
           showTaskProgress(data);
         } else if (data.type === "cancel_ack") {
-          const row = activeChatRow;
-          if (!row || data.request_id !== row.dataset.chatRequestId) return;
-          if (data.cancelled) {
-            setChatCancelState(true, true);
-            statusBar.classList.remove("hidden");
-            statusMessage.textContent = "Stopping Adam's request…";
-          } else {
-            setChatCancelState(true, true);
-            statusBar.classList.remove("hidden");
-            statusMessage.textContent = data.error || "Adam could not stop this request; it may already have finished.";
+          if (data.request_id === activeRequestId) {
+            if (data.cancelled) {
+              setTaskState("stopping", "Stop accepted by daemon. Halting execution...");
+            } else {
+              const reason = data.error || "Stop could not be applied; the request may have already completed.";
+              setTaskState("working", reason);
+            }
           }
         } else if (data.type === "chat_response") {
           const responseRow = chatRowsBySocket.get(socket);
-          if (!responseRow) return;
-          if (data.request_id && data.request_id !== responseRow.dataset.chatRequestId) return;
           chatRowsBySocket.delete(socket);
-          const requestId = responseRow.dataset.chatRequestId;
-          if (requestId) {
-            chatMessages.querySelectorAll(".message-row").forEach((warning) => {
-              if (warning.dataset.outcomeUnknownFor === requestId) warning.remove();
-            });
+
+          if (data.request_id && data.request_id !== activeRequestId) {
+            // Belongs to another request
+            return;
           }
+
+          stopRunTimer();
+          isSending = false;
+
           const res = data.result || {};
+          const toolsToShow = (res.tool_calls && res.tool_calls.length) ? res.tool_calls : [...activeRunTools];
           if (res.status === "completed") {
-            appendMessage("assistant", res.response, res.tool_calls);
+            appendMessage("assistant", res.response, toolsToShow);
+            setTaskState("completed", "Task run completed.");
           } else if (res.status === "cancelled") {
             appendMessage(
               "assistant",
               res.response || "Stop requested. Any dispatched action may have taken effect; check the current state before retrying.",
-              res.tool_calls,
+              toolsToShow,
               null,
               { preserveOnHistoryRefresh: true }
             );
+            setTaskState("cancelled", "Task run stopped.");
           } else if (res.status === "busy") {
             appendMessage("assistant", `⚠️ ${res.error || "Adam is currently busy."}`, null, null, { preserveOnHistoryRefresh: true });
+            setTaskState("ready", `Adam is busy: ${res.error}`);
           } else {
-            appendMessage("assistant", `❌ Error: ${res.error || "Unknown execution error"}`, null, null, { preserveOnHistoryRefresh: true });
+            appendMessage("assistant", `❌ Error: ${res.error || "Execution error"}`, null, null, { preserveOnHistoryRefresh: true });
+            setTaskState("failed", "Execution error.", res.error);
           }
-          delete responseRow.dataset.preserveOnHistoryRefresh;
-          delete responseRow.dataset.optimisticChatMessage;
-          delete responseRow.dataset.chatSent;
-          delete responseRow.dataset.reconcileWithHistory;
-          if (activeChatRow === responseRow) {
-            activeChatRow = null;
-            isSending = false;
-            clearTaskProgress();
-            sendBtn.disabled = false;
-            setChatCancelState(false);
-            statusBar.classList.add("hidden");
+
+          if (responseRow) {
+            delete responseRow.dataset.preserveOnHistoryRefresh;
+            delete responseRow.dataset.optimisticChatMessage;
+            delete responseRow.dataset.chatSent;
           }
+
+          activeChatRow = null;
+          activeRequestId = null;
+          activeRequestTransmitted = false;
+          if (sendBtn) sendBtn.disabled = false;
         } else if (data.type === "error") {
-          const failedRow = chatRowsBySocket.get(socket);
-          if (failedRow) {
-            chatRowsBySocket.delete(socket);
-            if (failedRow.dataset.chatSent === "true") {
-              failedRow.dataset.reconcileWithHistory = "true";
-            }
-          }
+          stopRunTimer();
+          isSending = false;
+          activeRequestTransmitted = false;
+          activeChatRow = null;
+          activeRequestId = null;
+          setTaskState("failed", `WebSocket error: ${data.error || "Unknown"}`);
           appendMessage("assistant", `❌ Error: ${data.error || "WebSocket error"}`, null, null, {
             preserveOnHistoryRefresh: true,
-            outcomeUnknownFor: failedRow?.dataset.chatRequestId,
           });
-          isSending = false;
-          chatReady = false;
-          clearTaskProgress();
-          sendBtn.disabled = false;
-          setChatCancelState(false);
-          statusBar.classList.add("hidden");
-          // A replacement socket keeps a late response from being mistaken
-          // for the next chat's response.
-          try { socket.close(); } catch {}
+          if (sendBtn) sendBtn.disabled = false;
         }
       } catch (err) {
         console.error("WS message parse error:", err);
@@ -1411,7 +1292,8 @@
     socket.onclose = (event) => {
       if (ws !== socket || generation !== wsGeneration) return;
       wsConnecting = false;
-      clearTaskProgress();
+      stopRunTimer();
+
       if (heartbeatTimer) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -1419,31 +1301,18 @@
 
       for (const row of liveTools.values()) {
         if (row.dataset.toolRunning === "true") {
-          const badgeEl = row.querySelector(".tool-badge");
-          if (badgeEl) {
-            badgeEl.textContent = `⚡ ${row.dataset.toolName} · Connection lost (outcome unknown)`;
-          }
           row.dataset.toolRunning = "false";
           row.dataset.outcome = "cancelled";
         }
       }
+
       if (event.code === 4001 || event.code === 4401) {
-        handleAuthRequired();
+        openAuthModal("Authentication expired or required.");
         setConnectionStatus(false, "offline", "Auth Required");
       } else {
         setConnectionStatus(false, "offline", "Disconnected (Reconnecting...)");
       }
 
-      const sentRow = chatRowsBySocket.get(socket);
-      if (sentRow?.dataset.chatSent === "true") {
-        addOutcomeUnknownWarning(sentRow);
-      }
-      if (isSending && pendingChatMessage === null) {
-        isSending = false;
-        sendBtn.disabled = false;
-        setChatCancelState(false);
-        statusBar.classList.add("hidden");
-      }
       chatReady = false;
       chatStatusVerified = false;
 
@@ -1455,181 +1324,129 @@
     socket.onerror = () => {
       if (ws !== socket || generation !== wsGeneration) return;
       wsConnecting = false;
-      clearTaskProgress();
+      stopRunTimer();
       setConnectionStatus(false, "offline", "Connection Error");
-      const sentRow = chatRowsBySocket.get(socket);
-      if (sentRow?.dataset.chatSent === "true") {
-        addOutcomeUnknownWarning(sentRow);
-      }
-      if (isSending && pendingChatMessage === null) {
-        isSending = false;
-        sendBtn.disabled = false;
-        setChatCancelState(false);
-        statusBar.classList.add("hidden");
-      }
       chatReady = false;
       chatStatusVerified = false;
       try { socket.close(); } catch {}
     };
   }
 
-  // Send a user chat message
-  async function sendMessage(text) {
-    if (!text || isSending) return;
-    const acknowledgmentWarnings = chatMessages.querySelectorAll(
-      '.message-row[data-user-ack-required="true"]'
-    );
-    if (acknowledgmentWarnings.length > 0) {
-      const confirmed = window.confirm(
-        "A previous request is recorded without a final reply, so its effects are unknown. Continue with this new request?"
-      );
-      if (!confirmed) return;
+  // =========================================================================
+  // Action Handlers: Start Run & Stop Run
+  // =========================================================================
 
-      const socket = ws;
-      const generation = wsGeneration;
-      const status = await fetchStatus();
-      if (
-        socket !== ws
-        || generation !== wsGeneration
-        || socket?.readyState !== WebSocket.OPEN
-        || !status?.connected
-        || status.system_state !== "IDLE_LISTENING"
-        || !chatHistoryVerified
-      ) {
-        chatReady = false;
-        statusBar.classList.remove("hidden");
-        statusMessage.textContent = "Adam is not idle yet. Your draft is unchanged; confirm again before continuing.";
-        return;
-      }
-      acknowledgmentWarnings.forEach((warning) => {
-        delete warning.dataset.userAckRequired;
-        warning.dataset.outcomeAcknowledged = "true";
-      });
-      chatStatusVerified = true;
-      chatReady = !hasUncertainChatRows();
+  function generateRequestId() {
+    if (typeof globalThis.crypto?.randomUUID === "function") {
+      return `run-${globalThis.crypto.randomUUID().slice(0, 8)}`;
     }
-    if (!chatReady) {
-      statusBar.classList.remove("hidden");
-      statusMessage.textContent = chatMessages.querySelector('.message-row[data-reconcile-with-history="true"]')
-        ? "Previous request outcome unknown; waiting for Adam to become idle and history to refresh. Your draft is unchanged."
-        : "Adam is not ready yet. Your draft is unchanged while connection and history recover.";
-      return;
-    }
+    return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
 
-    clearTaskProgress();
+  async function startRun(text) {
+    const trimmed = text.trim();
+    if (!trimmed || isSending) return;
+
+    const reqId = generateRequestId();
+    activeRequestId = reqId;
+    activeRequestTransmitted = false;
+    activeRunTools = [];
     isSending = true;
-    sendBtn.disabled = true;
-    setChatCancelState(false);
-    const submittedComposerRevision = composerRevision;
-    const clearSubmittedComposer = chatInput.value.trim() === text;
 
-    activeChatRow = appendMessage("user", text, null, null, { preserveOnHistoryRefresh: true });
-    const requestId = typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : `chat-${Date.now()}-${++chatRequestSequence}-${Math.random().toString(36).slice(2)}`;
-    activeChatRow.dataset.chatRequestId = requestId;
+    // Create optimistic user message row
+    activeChatRow = appendMessage("user", trimmed, null, null, {
+      preserveOnHistoryRefresh: true,
+      requestId: reqId,
+    });
+    activeChatRow.dataset.chatRequestId = reqId;
     activeChatRow.dataset.optimisticChatMessage = "true";
-    activeChatRow.dataset.chatSent = "false";
-    statusBar.classList.remove("hidden");
-    statusMessage.textContent = "Adam is processing request...";
 
-    // Chat must use this socket so tool starts, finishes, and recovery attempts
-    // can reach the page while Adam is working. Queue until reconnect completes.
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      if (!transmitChat(ws, text, activeChatRow, submittedComposerRevision, clearSubmittedComposer)) return;
+    // Clear textarea
+    if (chatInput) {
+      chatInput.value = "";
+      chatInput.style.height = "auto";
+    }
+
+    // Set UI run state
+    setTaskState("starting");
+    startRunTimer();
+
+    if (ws && ws.readyState === WebSocket.OPEN && chatReady) {
+      transmitChat(ws, trimmed, activeChatRow, reqId);
     } else {
-      pendingChatMessage = text;
+      pendingChatMessage = trimmed;
       pendingChatRow = activeChatRow;
-      pendingComposerRevision = submittedComposerRevision;
-      pendingClearComposer = clearSubmittedComposer;
-      statusMessage.textContent = "Connecting to Adam's live activity stream…";
+      pendingChatRequestId = reqId;
+      setTaskState("starting", "Connecting to Adam daemon activity stream…");
+
       if (pendingChatTimeout) clearTimeout(pendingChatTimeout);
       pendingChatTimeout = setTimeout(() => {
-        if (pendingChatMessage !== text) return;
-        if (!chatReady) {
-          pendingChatTimeout = null;
-          statusBar.classList.remove("hidden");
-          statusMessage.textContent = historyRetryAttempts >= MAX_HISTORY_RETRIES_PER_CONNECTION
-            ? historyRetryNotice()
-            : "Conversation history is still unverified. The queued request remains unsent; your draft is unchanged.";
-          return;
-        }
-        const unsentRow = pendingChatRow;
+        if (pendingChatMessage !== trimmed) return;
+        const failedRow = pendingChatRow;
         pendingChatMessage = null;
         pendingChatRow = null;
-        pendingComposerRevision = null;
-        pendingClearComposer = false;
+        pendingChatRequestId = null;
         pendingChatTimeout = null;
+        activeRequestId = null;
+        activeRequestTransmitted = false;
+        activeChatRow = null;
         isSending = false;
-        if (unsentRow) unsentRow.remove();
-        if (activeChatRow === unsentRow) activeChatRow = null;
-        clearTaskProgress();
-        sendBtn.disabled = false;
-        statusBar.classList.add("hidden");
-        appendMessage(
-          "assistant",
-          "❌ Could not connect to Adam's live activity stream. Your message was not sent; please try again when the connection is restored.",
-          null,
-          null,
-          { preserveOnHistoryRefresh: true }
-        );
+        stopRunTimer();
+        setTaskState("failed", "Could not connect to Adam's live activity stream.");
+        if (failedRow) {
+          failedRow.classList.add("message-failed");
+          failedRow.dataset.chatSendFailed = "true";
+          delete failedRow.dataset.optimisticChatMessage;
+          delete failedRow.dataset.preserveOnHistoryRefresh;
+          const body = failedRow.querySelector(".message-body");
+          if (body && !body.querySelector(".msg-fail-badge")) {
+            const failBadge = document.createElement("div");
+            failBadge.className = "msg-fail-badge";
+            failBadge.textContent = "⚠️ Not sent (connection timed out)";
+            body.appendChild(failBadge);
+          }
+        }
+        appendMessage("assistant", "❌ Could not establish live stream connection. Your task was not sent.", null, null, {
+          preserveOnHistoryRefresh: true,
+        });
+        if (sendBtn) sendBtn.disabled = false;
       }, 15000);
-      if (!wsConnecting && (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING)) {
+
+      if (!wsConnecting && (!ws || ws.readyState === WebSocket.CLOSED)) {
         connectWebSocket();
       }
     }
   }
 
-  const mobileNav = document.getElementById("mobileNav");
-  const mobileMediaQuery = window.matchMedia("(max-width: 880px)");
-  let currentActiveTab = "chat";
+  function stopActiveRun() {
+    if (!activeRequestId || !isSending) return;
 
-  // Mobile View Switcher - Accessible Tablist Implementation
-  function updateResponsiveTabs() {
-    const isMobile = mobileMediaQuery.matches;
+    setTaskState("stopping", "Stop requested. Signaling Adam daemon...");
 
-    if (isMobile) {
-      if (mobileNav) {
-        mobileNav.removeAttribute("aria-hidden");
-      }
-      if (chatSection) {
-        chatSection.setAttribute("role", "tabpanel");
-        chatSection.setAttribute("aria-labelledby", "mobileTabChat");
-      }
-      if (sidebarSection) {
-        sidebarSection.setAttribute("role", "tabpanel");
-        sidebarSection.setAttribute("aria-labelledby", "mobileTabSidebar");
-      }
-      switchMobileTab(currentActiveTab);
-    } else {
-      if (mobileNav) {
-        mobileNav.setAttribute("aria-hidden", "true");
-      }
-      if (mobileTabChat) {
-        mobileTabChat.tabIndex = -1;
-      }
-      if (mobileTabSidebar) {
-        mobileTabSidebar.tabIndex = -1;
-      }
-      if (chatSection) {
-        chatSection.removeAttribute("role");
-        chatSection.removeAttribute("aria-labelledby");
-        chatSection.hidden = false;
-      }
-      if (sidebarSection) {
-        sidebarSection.removeAttribute("role");
-        sidebarSection.removeAttribute("aria-labelledby");
-        sidebarSection.hidden = false;
-      }
-      if (mainLayout) {
-        delete mainLayout.dataset.activeTab;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({
+          type: "cancel_chat",
+          request_id: activeRequestId,
+        }));
+      } catch (err) {
+        console.warn("Could not transmit cancel_chat:", err);
+        setTaskState("working", "Could not send stop signal. Adam may still be running.");
       }
     }
   }
 
+  // =========================================================================
+  // Responsive Mobile Tab Navigation
+  // =========================================================================
+
+  const mobileMediaQuery = window.matchMedia("(max-width: 920px)");
+  let currentActiveTab = "chat";
+
   function switchMobileTab(targetTab) {
     currentActiveTab = targetTab === "sidebar" ? "sidebar" : "chat";
     const isChat = currentActiveTab === "chat";
+    const isMobile = mobileMediaQuery.matches;
 
     if (mobileTabChat) {
       mobileTabChat.classList.toggle("active", isChat);
@@ -1646,6 +1463,57 @@
     if (mainLayout) {
       mainLayout.dataset.activeTab = isChat ? "chat" : "sidebar";
     }
+
+    if (chatSection) {
+      if (isMobile) {
+        chatSection.setAttribute("role", "tabpanel");
+        chatSection.setAttribute("aria-labelledby", "mobileTabChat");
+        chatSection.setAttribute("aria-hidden", isChat ? "false" : "true");
+        chatSection.tabIndex = isChat ? 0 : -1;
+      } else {
+        chatSection.removeAttribute("role");
+        chatSection.removeAttribute("aria-labelledby");
+        chatSection.removeAttribute("aria-hidden");
+        chatSection.removeAttribute("tabindex");
+      }
+    }
+
+    if (sidebarSection) {
+      if (isMobile) {
+        sidebarSection.setAttribute("role", "tabpanel");
+        sidebarSection.setAttribute("aria-labelledby", "mobileTabSidebar");
+        sidebarSection.setAttribute("aria-hidden", !isChat ? "false" : "true");
+        sidebarSection.tabIndex = !isChat ? 0 : -1;
+      } else {
+        sidebarSection.removeAttribute("role");
+        sidebarSection.removeAttribute("aria-labelledby");
+        sidebarSection.removeAttribute("aria-hidden");
+        sidebarSection.removeAttribute("tabindex");
+      }
+    }
+  }
+
+  function updateResponsiveTabs() {
+    const isMobile = mobileMediaQuery.matches;
+    if (isMobile) {
+      if (mobileNav) mobileNav.removeAttribute("aria-hidden");
+      switchMobileTab(currentActiveTab);
+    } else {
+      if (mobileNav) mobileNav.setAttribute("aria-hidden", "true");
+      if (mainLayout) delete mainLayout.dataset.activeTab;
+      if (chatSection) {
+        chatSection.removeAttribute("role");
+        chatSection.removeAttribute("aria-labelledby");
+        chatSection.removeAttribute("aria-hidden");
+        chatSection.removeAttribute("tabindex");
+      }
+      if (sidebarSection) {
+        sidebarSection.removeAttribute("role");
+        sidebarSection.removeAttribute("aria-labelledby");
+        sidebarSection.removeAttribute("aria-hidden");
+        sidebarSection.removeAttribute("tabindex");
+      }
+    }
   }
 
   if (mobileMediaQuery.addEventListener) {
@@ -1657,176 +1525,213 @@
 
   if (mobileTabChat && mobileTabSidebar) {
     const tabs = [mobileTabChat, mobileTabSidebar];
-
     mobileTabChat.addEventListener("click", () => switchMobileTab("chat"));
     mobileTabSidebar.addEventListener("click", () => switchMobileTab("sidebar"));
 
     tabs.forEach((tab, index) => {
       tab.addEventListener("keydown", (e) => {
-        let newIndex = null;
+        let newIdx = null;
         if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-          newIndex = (index + 1) % tabs.length;
+          newIdx = (index + 1) % tabs.length;
         } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-          newIndex = (index - 1 + tabs.length) % tabs.length;
+          newIdx = (index - 1 + tabs.length) % tabs.length;
         } else if (e.key === "Home") {
-          newIndex = 0;
+          newIdx = 0;
         } else if (e.key === "End") {
-          newIndex = tabs.length - 1;
+          newIdx = tabs.length - 1;
         }
-        if (newIndex !== null) {
+
+        if (newIdx !== null) {
           e.preventDefault();
-          const target = tabs[newIndex];
-          target.focus();
-          switchMobileTab(target.dataset.tab);
+          tabs[newIdx].focus();
+          switchMobileTab(tabs[newIdx].dataset.tab);
         }
       });
     });
   }
 
-  // Event Listeners - Chat Form
-  chatForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = chatInput.value.trim();
-    if (text) sendMessage(text);
-  });
+  // =========================================================================
+  // Event Listeners - Composer, Chips & Controls
+  // =========================================================================
 
-  if (cancelChatBtn) {
-    cancelChatBtn.addEventListener("click", () => {
-      const row = activeChatRow;
-      const socket = ws;
-      const requestId = row?.dataset.chatRequestId;
-      if (
-        !row
-        || row.dataset.chatSent !== "true"
-        || !requestId
-        || !socket
-        || socket.readyState !== WebSocket.OPEN
-      ) return;
-      setChatCancelState(true, true);
-      statusBar.classList.remove("hidden");
-      statusMessage.textContent = "Requesting that Adam stop…";
-      try {
-        socket.send(JSON.stringify({ type: "cancel_chat", request_id: requestId }));
-      } catch {
-        setChatCancelState(true);
-        statusMessage.textContent = "Could not send the stop request. Adam may still be working.";
-      }
+  if (chatForm) {
+    chatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (chatInput) startRun(chatInput.value);
     });
   }
 
-  chatInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      const text = chatInput.value.trim();
-      if (text) sendMessage(text);
-    }
-  });
+  if (chatInput) {
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        startRun(chatInput.value);
+      }
+    });
 
-  // Prompt chips & Meeting mode controls
-  document.querySelectorAll(".prompt-chip").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const prompt = btn.getAttribute("data-prompt");
-      if (prompt) sendMessage(prompt);
+    chatInput.addEventListener("input", () => {
+      composerRevision++;
+      chatInput.style.height = "auto";
+      chatInput.style.height = `${Math.min(chatInput.scrollHeight, 160)}px`;
+    });
+  }
+
+  // Stop button handlers (Banner Stop and Composer Stop)
+  if (cancelChatBtn) {
+    cancelChatBtn.addEventListener("click", stopActiveRun);
+  }
+
+  if (composerStopBtn) {
+    composerStopBtn.addEventListener("click", stopActiveRun);
+  }
+
+  // Quick prompt chips
+  document.querySelectorAll(".prompt-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const prompt = chip.getAttribute("data-prompt");
+      if (prompt) startRun(prompt);
     });
   });
 
+  // Meeting Mode Buttons
   if (meetingStartBtn) {
     meetingStartBtn.addEventListener("click", () => {
-      sendMessage("meeting mode on");
+      startRun("meeting mode on");
     });
   }
 
   if (meetingStopBtn) {
     meetingStopBtn.addEventListener("click", () => {
-      sendMessage("meeting mode off");
+      startRun("meeting mode off");
     });
   }
 
-  // Clear Chat View button
+  // Clear Chat View
   if (clearChatBtn) {
     clearChatBtn.addEventListener("click", () => {
-      // Remove all message rows, leaving the initial system notice intact
-      const rows = chatMessages.querySelectorAll(".message-row");
-      rows.forEach((r) => r.remove());
-      updateScrollButton();
+      if (chatMessages) {
+        chatMessages.querySelectorAll(".message-row").forEach((r) => r.remove());
+        updateScrollButton();
+      }
     });
   }
 
-  // Auto-resize textarea
-  chatInput.addEventListener("input", () => {
-    composerRevision++;
-    chatInput.style.height = "auto";
-    chatInput.style.height = `${Math.min(chatInput.scrollHeight, 140)}px`;
-  });
+  // Auth Modal Triggers
+  if (authBadge) {
+    authBadge.addEventListener("click", () => openAuthModal());
+  }
 
-  // Auth modal handlers
-  authBadge.addEventListener("click", () => {
-    openAuthModal();
-  });
+  if (closeAuthModalBtn) {
+    closeAuthModalBtn.addEventListener("click", closeAuthModal);
+  }
 
-  closeAuthModalBtn.addEventListener("click", () => {
-    closeAuthModal();
-  });
+  if (authModal) {
+    authModal.addEventListener("click", (e) => {
+      if (e.target === authModal) closeAuthModal();
+    });
+    authModal.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAuthModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusable = getModalFocusableElements(authModal);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !authModal.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else {
+          if (document.activeElement === last || !authModal.contains(document.activeElement)) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      }
+    });
+  }
 
-  authModal.addEventListener("click", (e) => {
-    if (e.target === authModal) closeAuthModal();
-  });
-
-  saveTokenBtn.addEventListener("click", async () => {
-    const token = tokenInput.value.trim();
-    setStoredToken(token);
-    authModalStatus.textContent = "Connecting with token...";
-    authModalStatus.className = "auth-modal-status status-success";
-    authModalStatus.classList.remove("hidden");
-
-    const authResult = await checkAuthStatus();
-    if (authResult && authResult.auth_required && !authResult.authenticated) {
-      authModalStatus.textContent = "Invalid token. Please check and try again.";
-      authModalStatus.className = "auth-modal-status status-error";
-      return;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && authModal && !authModal.classList.contains("hidden")) {
+      e.preventDefault();
+      closeAuthModal();
     }
-
-    closeAuthModal();
-    historyGeneration++;
-    historyLoaded = false;
-    historySnapshot = null;
-    historyUserMessageCounts = new Map();
-    historyReloadPending = false;
-    chatMessages.querySelectorAll(".message-row").forEach((r) => r.remove());
-    connectWebSocket(true);
   });
 
-  clearTokenBtn.addEventListener("click", async () => {
-    const token = getStoredToken();
-    if (token) {
-      try {
-        await fetch("/api/auth/session", {
-          method: "DELETE",
-          headers: getAuthHeaders(),
-        });
-      } catch {}
-    }
-    setStoredToken("");
-    tokenInput.value = "";
-    authModalStatus.textContent = "Token cleared.";
-    authModalStatus.className = "auth-modal-status status-success";
-    authModalStatus.classList.remove("hidden");
-    checkAuthStatus();
-    historyGeneration++;
-    historyLoaded = false;
-    historySnapshot = null;
-    historyUserMessageCounts = new Map();
-    historyReloadPending = false;
-    chatMessages.querySelectorAll(".message-row").forEach((r) => r.remove());
-    connectWebSocket(true);
-  });
+  if (toggleTokenVisibilityBtn && tokenInput) {
+    toggleTokenVisibilityBtn.addEventListener("click", () => {
+      tokenInput.type = tokenInput.type === "password" ? "text" : "password";
+    });
+  }
 
-  // Initial startup sequence
+  if (saveTokenBtn) {
+    saveTokenBtn.addEventListener("click", async () => {
+      const token = tokenInput ? tokenInput.value.trim() : "";
+      setStoredToken(token);
+      if (authModalStatus) {
+        authModalStatus.textContent = "Connecting with token...";
+        authModalStatus.className = "auth-modal-status status-success";
+        authModalStatus.classList.remove("hidden");
+      }
+
+      const authResult = await checkAuthStatus();
+      if (authResult && authResult.auth_required && !authResult.authenticated) {
+        if (authModalStatus) {
+          authModalStatus.textContent = "Invalid token. Please check and try again.";
+          authModalStatus.className = "auth-modal-status status-error";
+        }
+        return;
+      }
+
+      closeAuthModal();
+      historyGeneration++;
+      historyLoaded = false;
+      historySnapshot = null;
+      if (chatMessages) chatMessages.querySelectorAll(".message-row").forEach((r) => r.remove());
+      connectWebSocket(true);
+    });
+  }
+
+  if (clearTokenBtn) {
+    clearTokenBtn.addEventListener("click", async () => {
+      const token = getStoredToken();
+      if (token) {
+        try {
+          await fetch("/api/auth/session", { method: "DELETE", headers: getAuthHeaders() });
+        } catch {}
+      }
+      setStoredToken("");
+      if (tokenInput) tokenInput.value = "";
+      if (authModalStatus) {
+        authModalStatus.textContent = "Token cleared.";
+        authModalStatus.className = "auth-modal-status status-success";
+        authModalStatus.classList.remove("hidden");
+      }
+      checkAuthStatus();
+      historyGeneration++;
+      historyLoaded = false;
+      historySnapshot = null;
+      if (chatMessages) chatMessages.querySelectorAll(".message-row").forEach((r) => r.remove());
+      connectWebSocket(true);
+    });
+  }
+
+  // =========================================================================
+  // Startup Lifecycle
+  // =========================================================================
+
   updateResponsiveTabs();
   checkAuthStatus();
   fetchStatus();
   loadHistory();
   connectWebSocket();
 
-  window.addEventListener("pagehide", clearTaskProgress);
+  window.addEventListener("pagehide", () => {
+    stopRunTimer();
+  });
 })();

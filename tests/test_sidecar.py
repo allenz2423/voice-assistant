@@ -139,12 +139,17 @@ class MockBrain:
         return ["launch_application", "get_weather", "web_search"]
 
     async def process_user_utterance(self, text, memory_context=None):
+        # Mirror AdamBrain's ReAct history: a tool-call message, its tool
+        # result, then a terminal assistant reply without tool calls. The
+        # bridge reports only the terminal reply as the turn's response.
         self.messages.append({"role": "user", "content": text})
         self.messages.append({
             "role": "assistant",
-            "content": f"Processed: {text}",
+            "content": "",
             "tool_calls": [{"function": {"name": "get_weather"}}],
         })
+        self.messages.append({"role": "tool", "name": "get_weather", "content": "Sunny"})
+        self.messages.append({"role": "assistant", "content": f"Processed: {text}"})
 
 
 def attach_mock_turn_executor(daemon, arbiter, brain):
@@ -547,7 +552,7 @@ async def test_server_authentication_flow():
         assert cookie["samesite"] == "Strict"
 
         ws = await client.ws_connect("/api/ws")
-        assert (await ws.receive_json())["type"] == "status"
+        assert (await ws.receive_json(timeout=2))["type"] == "status"
         await ws.close()
 
         resp = await client.delete(
@@ -614,32 +619,35 @@ async def test_websocket_chat_and_status():
         # Connect WebSocket
         ws = await client.ws_connect("/api/ws")
 
-        # Initial status packet on connection
-        init_msg = await ws.receive_json()
+        # Initial status packet on connection. Every receive is bounded so a
+        # missing frame fails the test instead of stalling the whole suite.
+        init_msg = await ws.receive_json(timeout=2)
         assert init_msg["type"] == "status"
         assert init_msg["connected"] is True
 
         # Ping / Pong
         await ws.send_json({"type": "ping"})
-        pong = await ws.receive_json()
+        pong = await ws.receive_json(timeout=2)
         assert pong["type"] == "pong"
 
         # Status request
         await ws.send_json({"type": "status"})
-        status_msg = await ws.receive_json()
+        status_msg = await ws.receive_json(timeout=2)
         assert status_msg["type"] == "status"
         assert status_msg["model"] == "qwen3.8-27b"
 
         # Chat request
-        await ws.send_json({"type": "chat", "message": "List active windows"})
+        await ws.send_json({
+            "type": "chat", "message": "List active windows", "request_id": "req-1",
+        })
 
-        # Collect the responses produced by the chat turn
-        # DaemonBridge broadcasts state transitions (PROCESSING_REACT -> IDLE_LISTENING)
-        # and ws sends chat_response
+        # Collect the frames produced by the chat turn: DaemonBridge broadcasts
+        # state transitions (PROCESSING_REACT -> IDLE_LISTENING) and the
+        # server sends chat_response. Stop at the response, bounded overall.
         received = []
-        for _ in range(3):
-            msg = await ws.receive_json()
-            received.append(msg)
+        async with asyncio.timeout(5):
+            while not any(m["type"] == "chat_response" for m in received):
+                received.append(await ws.receive_json(timeout=2))
 
         msg_types = [m["type"] for m in received]
         assert "state" in msg_types
@@ -653,6 +661,7 @@ async def test_websocket_chat_and_status():
 
         # Verify chat response result
         chat_msg = next(m for m in received if m["type"] == "chat_response")
+        assert chat_msg["request_id"] == "req-1"
         assert chat_msg["result"]["status"] == "completed"
         assert chat_msg["result"]["response"] == "Processed: List active windows"
 
@@ -723,7 +732,7 @@ async def test_tool_events_stream_before_turn_finishes_with_logging_disabled(tmp
     async with TestClient(TestServer(create_app(WebUIConfig(), bridge))) as client:
         async with client.ws_connect('/api/ws') as ws:
             await ws.receive_json(timeout=2)  # initial status
-            await ws.send_json({'type': 'chat', 'message': 'Check the folder'})
+            await ws.send_json({'type': 'chat', 'message': 'Check the folder', 'request_id': 'req-folder'})
             progress = activity = None
             while progress is None or activity is None:
                 event = await ws.receive_json(timeout=2)
@@ -792,11 +801,11 @@ async def test_websocket_receives_ping_and_rejects_second_turn_during_chat():
     async with TestClient(TestServer(create_app(WebUIConfig(), bridge))) as client:
         async with client.ws_connect('/api/ws') as ws:
             await ws.receive_json(timeout=2)
-            await ws.send_json({'type': 'chat', 'message': 'First'})
+            await ws.send_json({'type': 'chat', 'message': 'First', 'request_id': 'req-first'})
             await asyncio.wait_for(started.wait(), 2)
             await ws.send_json({'type': 'ping'})
             assert (await ws.receive_json(timeout=2))['type'] == 'pong'
-            await ws.send_json({'type': 'chat', 'message': 'Second'})
+            await ws.send_json({'type': 'chat', 'message': 'Second', 'request_id': 'req-second'})
             assert (await ws.receive_json(timeout=2))['result']['status'] == 'busy'
             assert bridge.handle_user_message.await_count == 1
             gate.set()
@@ -820,7 +829,7 @@ async def test_browser_disconnect_does_not_cancel_or_replay_running_turn():
     async with TestClient(TestServer(create_app(WebUIConfig(), bridge))) as client:
         ws = await client.ws_connect('/api/ws')
         await ws.receive_json(timeout=2)
-        await ws.send_json({'type': 'chat', 'message': 'First'})
+        await ws.send_json({'type': 'chat', 'message': 'First', 'request_id': 'req-first'})
         await asyncio.wait_for(started.wait(), 2)
         await ws.close()
         gate.set()
@@ -850,7 +859,7 @@ async def test_protocol_heartbeats_survive_a_slow_turn(monkeypatch):
     async with TestClient(TestServer(create_app(WebUIConfig(), bridge))) as client:
         async with client.ws_connect('/api/ws') as ws:
             await ws.receive_json(timeout=2)
-            await ws.send_json({'type': 'chat', 'message': 'Slow turn'})
+            await ws.send_json({'type': 'chat', 'message': 'Slow turn', 'request_id': 'req-slow'})
             await asyncio.wait_for(started.wait(), 2)
             # receive_json processes protocol PING frames and sends PONGs.
             receiver = asyncio.create_task(ws.receive_json(timeout=2))
@@ -859,3 +868,31 @@ async def test_protocol_heartbeats_survive_a_slow_turn(monkeypatch):
             assert not ws.closed
             gate.set()
             assert (await receiver)['result']['response'] == 'Done'
+
+
+@pytest.mark.asyncio
+async def test_websocket_reports_status_failure_instead_of_leaving_client_waiting():
+    bridge = DisconnectedBridge()
+    # A status snapshot that cannot be serialized (for example a proxied
+    # daemon attribute) must produce an error frame, not silence or a
+    # torn-down socket.
+    bridge.get_status = AsyncMock(return_value={"connected": True, "tts_engine": object()})
+    async with TestClient(TestServer(create_app(WebUIConfig(), bridge))) as client:
+        async with client.ws_connect('/api/ws') as ws:
+            first = await ws.receive_json(timeout=2)
+            assert first['type'] == 'error'
+            await ws.send_json({'type': 'status'})
+            assert (await ws.receive_json(timeout=2))['type'] == 'error'
+            await ws.send_json({'type': 'ping'})
+            assert (await ws.receive_json(timeout=2))['type'] == 'pong'
+
+
+@pytest.mark.asyncio
+async def test_daemon_bridge_status_reports_only_string_tts_engine():
+    from types import SimpleNamespace
+    brain = MockBrain()
+    daemon = MagicMock(arbiter=MockArbiter(), brain=brain, memory_manager=None)
+    # MagicMock daemons/brains expose a non-string tts.engine attribute.
+    assert (await DaemonBridge(daemon).get_status())["tts_engine"] is None
+    brain.tts = SimpleNamespace(engine="kokoro")
+    assert (await DaemonBridge(daemon).get_status())["tts_engine"] == "kokoro"

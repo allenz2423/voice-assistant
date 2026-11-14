@@ -396,6 +396,15 @@ def test_temporal_event_clock_offsets_follow_dst_and_preserve_unresolved_times()
     assert overnight.end_at == "2026-03-08T03:00:00-04:00"
 
 
+def _los_angeles_offset(iso_timestamp: str) -> str:
+    """Expected "+HH:MM" offset for this local wall time in Los Angeles."""
+    from zoneinfo import ZoneInfo
+
+    wall = datetime.fromisoformat(iso_timestamp).replace(tzinfo=None)
+    offset = wall.replace(tzinfo=ZoneInfo("America/Los_Angeles")).strftime("%z")
+    return f"{offset[:3]}:{offset[3:]}"
+
+
 def test_temporal_relative_day_uses_capture_timezone_and_memory_retains_it(monkeypatch, tmp_path):
     shifted_capture = parse_event_time(
         "Today, I worked from 3:45 to 8:00pm",
@@ -411,12 +420,13 @@ def test_temporal_relative_day_uses_capture_timezone_and_memory_retains_it(monke
     mgr = MemoryManager(storage_path=tmp_path / "timezone-memory.json", embedder=MemoryEmbedder(disabled=True))
     saved = mgr.save("I worked today from 3:45 to 8:00pm")
     assert saved.event_timezone == "America/Los_Angeles"
-    assert saved.event_start_at.endswith("-07:00")
+    # "today" is the real date, so the correct offset depends on daylight saving.
+    assert saved.event_start_at.endswith(_los_angeles_offset(saved.event_start_at))
 
     assert mgr.update(saved.id, "I worked today from 3:45 to 9:00pm")
     updated = mgr.list_memories()[0]
     assert updated.event_timezone == "America/Los_Angeles"
-    assert updated.event_end_at.endswith("-07:00")
+    assert updated.event_end_at.endswith(_los_angeles_offset(updated.event_end_at))
 
 
 def test_temporal_memory_search_is_date_and_type_bounded_and_persists(tmp_path):

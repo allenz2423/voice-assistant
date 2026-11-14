@@ -175,6 +175,26 @@ def _config():
     ))
 
 
+def _fixture_session_environ(root) -> dict[str, str]:
+    """Scoped X11 session whose PATH holds stub tools, as the controller now
+    resolves every command through the selected session's PATH."""
+    bin_dir = root / "session-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("xdotool", "xprop", "xwininfo", "wmctrl", "xclip"):
+        stub = bin_dir / tool
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    return {"XDG_SESSION_TYPE": "x11", "DISPLAY": ":fixture", "PATH": str(bin_dir)}
+
+
+def _tool_argv(args) -> list[str]:
+    """Report argv with the session-resolved executable reduced to its tool name."""
+    call = list(args)
+    if call and isinstance(call[0], str) and "/" in call[0]:
+        call[0] = call[0].rsplit("/", 1)[1]
+    return call
+
+
 @pytest.mark.asyncio
 async def test_brain_mixes_fresh_visual_action_and_exact_file_readback(tmp_path, monkeypatch):
     from unittest.mock import patch
@@ -192,7 +212,7 @@ async def test_brain_mixes_fresh_visual_action_and_exact_file_readback(tmp_path,
 
     def fake_runner(args, **_kwargs):
         nonlocal action_dispatched
-        call = list(args)
+        call = _tool_argv(args)
         runner_calls.append(call)
         if call[:2] == ["xdotool", "click"]:
             action_dispatched = True
@@ -201,7 +221,7 @@ async def test_brain_mixes_fresh_visual_action_and_exact_file_readback(tmp_path,
     controller = ComputerController(
         screenshot_fn=lambda: RAW_AFTER if action_dispatched else RAW_BEFORE,
         runner=fake_runner,
-        environ={"XDG_SESSION_TYPE": "x11", "DISPLAY": ":fixture"},
+        environ=_fixture_session_environ(tmp_path),
         visual_grounder=_annotate,
         screenshot_delay_seconds=0,
     )

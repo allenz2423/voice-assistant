@@ -272,6 +272,7 @@ class AdamDaemon:
                 device=wake_cfg.fallback_device,
                 device_index=wake_cfg.device_index,
                 compute_type=wake_cfg.fallback_compute_type,
+                beam_size=getattr(wake_cfg, "beam_size", 1),
             )
             if isinstance(self.stt, OpenAITranscriber) and self.stt.attach_local_fallback(self.wake_spotter):
                 print("[STT] Sharing the wake spotter as the local fallback to avoid loading a duplicate model.", flush=True)
@@ -406,6 +407,14 @@ class AdamDaemon:
         self._active_heard_capture_id = self._save_heard_capture(audio_data)
         return audio_data
 
+    def _capture_silence_duration(self, *, command: bool) -> float:
+        """Use a faster endpoint only after wake confirmation; preserve wake capture pauses."""
+        configured = float(self.config.audio.vad_silence_duration)
+        command_override = getattr(self.config.audio, "vad_command_silence_duration", None)
+        if command and command_override is not None:
+            return float(command_override)
+        return configured
+
     def _record_utterance_serialized(self, kwargs: dict) -> np.ndarray:
         """Keep the stream's stateful VAD calls exclusive with idle-loop VAD."""
         with self._vad_lock:
@@ -507,7 +516,12 @@ class AdamDaemon:
             print(f"[HeardCapture] Could not save transcript ({exc}).", flush=True)
 
     async def _speaker_allowed(
-        self, audio_data, *, include_score: bool = False
+        self,
+        audio_data,
+        *,
+        include_score: bool = False,
+        transcript_for_log: str | None = None,
+        log_rejected_transcript: bool = True,
     ) -> bool | tuple[bool, float | None]:
         """Fail closed on a failed or non-matching speaker check when enrolled."""
         if self.speaker_verifier is None:
@@ -517,15 +531,19 @@ class AdamDaemon:
         except Exception as exc:
             print(f"[Speaker] Verification unavailable; ignoring utterance ({exc}).", flush=True)
             capture_id = getattr(self, "_active_heard_capture_id", None)
-            if capture_id:
-                transcript = await asyncio.to_thread(self._transcribe_wake_candidate, audio_data)
+            if capture_id and log_rejected_transcript:
+                transcript = transcript_for_log
+                if transcript is None:
+                    transcript = await asyncio.to_thread(self._transcribe_wake_candidate, audio_data)
                 self._log_heard_transcript(capture_id, transcript, "speaker-check-error")
             return (False, None) if include_score else False
         if not matched:
             print(f"[Speaker] Utterance did not match enrolled voice (score={score:.3f}); ignoring.", flush=True)
             capture_id = getattr(self, "_active_heard_capture_id", None)
-            if capture_id:
-                transcript = await asyncio.to_thread(self._transcribe_wake_candidate, audio_data)
+            if capture_id and log_rejected_transcript:
+                transcript = transcript_for_log
+                if transcript is None:
+                    transcript = await asyncio.to_thread(self._transcribe_wake_candidate, audio_data)
                 self._log_heard_transcript(capture_id, transcript, "speaker-rejected")
         else:
             print(f"[Speaker] Enrolled voice matched (score={score:.3f}).", flush=True)
@@ -574,6 +592,7 @@ class AdamDaemon:
                     device=cfg.fallback_device,
                     device_index=cfg.device_index,
                     compute_type=cfg.fallback_compute_type,
+                    beam_size=getattr(cfg, "beam_size", 1),
                 )
                 if isinstance(self.stt, OpenAITranscriber):
                     self.stt.attach_local_fallback(self.wake_spotter)
@@ -593,20 +612,40 @@ class AdamDaemon:
             if stt_provider.lower() in CLOUD_STT_PROVIDERS
             else getattr(self.config.stt, "model_size", "")
         )
+        sample_rate = getattr(getattr(self, "stream", None), "sample_rate", 16000)
+        try:
+            input_seconds = round(len(audio_data) / max(1, int(sample_rate)), 3)
+        except (TypeError, ValueError, OverflowError):
+            input_seconds = None
         span_id = str(uuid.uuid4())
         emit_event(
             "stt.started", span_id=span_id, component="stt", provider=stt_provider,
-            model=stt_model, status="started", attributes={"kind": kind},
+            model=stt_model, status="started",
+            attributes={"kind": kind, "input_seconds": input_seconds},
         )
+        lock_wait_ms = None
         try:
+            lock_wait_started = time.perf_counter()
             with self._stt_lock:
-                with timed_stage("stt.transcribe", kind=kind, provider=stt_provider):
+                lock_wait_ms = round((time.perf_counter() - lock_wait_started) * 1000, 1)
+                with timed_stage(
+                    "stt.transcribe",
+                    kind=kind,
+                    provider=stt_provider,
+                    input_seconds=input_seconds,
+                    lock_wait_ms=lock_wait_ms,
+                ):
                     text = self.stt.transcribe(audio_data)
         except Exception as exc:
             emit_event(
                 "stt.completed", span_id=span_id, component="stt", status="error",
                 provider=stt_provider, model=stt_model,
-                attributes={"kind": kind, "error_type": type(exc).__name__},
+                attributes={
+                    "kind": kind,
+                    "input_seconds": input_seconds,
+                    "lock_wait_ms": lock_wait_ms,
+                    "error_type": type(exc).__name__,
+                },
             )
             if trace_token is not None:
                 reset_trace_id(trace_token)
@@ -616,6 +655,8 @@ class AdamDaemon:
             provider=stt_provider, model=stt_model,
             attributes={
                 "kind": kind,
+                "input_seconds": input_seconds,
+                "lock_wait_ms": lock_wait_ms,
                 **({"usage": self.stt.last_usage} if getattr(self.stt, "last_usage", None) else {}),
             },
         )
@@ -1010,12 +1051,17 @@ class AdamDaemon:
         return None
 
     def _create_partial_callback(self, loop: asyncio.AbstractEventLoop, wake_word: str = ""):
-        """Returns a non-blocking callback invoked on streaming partial audio chunks.
-        Performs semantic endpoint analysis to dynamically scale VAD silence duration
-        and dispatches speculative pre-flight tool execution while speech is ongoing."""
-        if getattr(self.config.stt, "provider", "local").lower() in CLOUD_STT_PROVIDERS:
-            # Avoid a cloud transcription request for every partial audio prefix.
-            return lambda _audio_chunk: None
+        """Build the optional live partial-ASR endpoint/preflight callback."""
+        stt_config = getattr(self.config, "stt", None)
+        # Local partial decoding currently runs inline on the capture worker.
+        # On slower devices it can stall microphone draining long enough for the
+        # bounded audio queue to drop chunks, harming both latency and accuracy.
+        # Keep the feature opt-in until partial inference is isolated from capture.
+        if not getattr(stt_config, "partial_transcription_enabled", True):
+            return None
+        if getattr(stt_config, "provider", "local").lower() in CLOUD_STT_PROVIDERS:
+            # Do not build/copy every growing audio prefix when no partial STT is used.
+            return None
 
         def on_partial(audio_chunk) -> float | None:
             if len(audio_chunk) < int(0.5 * self.stream.sample_rate):
@@ -1368,6 +1414,16 @@ class AdamDaemon:
                     print(f"[Follow-up] Window open for {self.config.wake.followup_window_seconds:.1f}s (no wake word needed)...", flush=True)
 
     async def run(self):
+        """Run Adam and close async MCP resources on every exit path."""
+        try:
+            await self._run_foreground()
+        finally:
+            brain = getattr(self, "brain", None)
+            close_async = getattr(brain, "aclose", None)
+            if callable(close_async):
+                await close_async()
+
+    async def _run_foreground(self):
         """Main non-blocking asynchronous event loop."""
         self.running = True
         loop = asyncio.get_running_loop()
@@ -1375,7 +1431,22 @@ class AdamDaemon:
         # Preload and warm up the LLM model in VRAM
         await self.brain.warmup()
 
+        # Speaker verification is required on the command path. Load its CPU
+        # encoder before opening the microphone so the first utterance doesn't
+        # pay the model's cold-start cost.
+        if self.speaker_verifier is not None:
+            try:
+                with timed_stage("speaker.model_warmup", provider="local"):
+                    await asyncio.to_thread(self.speaker_verifier.warmup)
+            except Exception as exc:
+                print(
+                    f"[Speaker] Encoder warmup failed ({type(exc).__name__}); "
+                    "verification will retry on first use.",
+                    flush=True,
+                )
+
         ensure_gui_environment()
+        await self.brain.start_mcp()
         self.stream.start()
         self.earcon.play("done")
         print(f"\n[Adam] System is online and listening. (Say '{self.config.wake.wake_word}' or issue commands)\n")
@@ -1434,7 +1505,7 @@ class AdamDaemon:
 
                     # If user is still speaking, capture remainder of speech until natural pause
                     trailing_audio = await self._record_utterance(
-                        silence_duration=self.config.audio.vad_silence_duration,
+                        silence_duration=self._capture_silence_duration(command=True),
                         max_duration=self.config.audio.max_utterance_seconds,
                         idle_threshold=self.config.audio.vad_threshold_idle,
                         speaking_threshold=self.config.audio.vad_threshold_speaking,
@@ -1480,7 +1551,7 @@ class AdamDaemon:
                             await self.arbiter.set_state("USER_SPEAKING")
                             print("[Mic] Listening for command...", flush=True)
                             prompt_audio = await self._record_utterance(
-                                silence_duration=self.config.audio.vad_silence_duration,
+                                silence_duration=self._capture_silence_duration(command=True),
                                 max_duration=self.config.audio.max_utterance_seconds,
                                 idle_threshold=self.config.audio.vad_threshold_idle,
                                 speaking_threshold=self.config.audio.vad_threshold_speaking,
@@ -1549,7 +1620,7 @@ class AdamDaemon:
                         )
                         partial_cb = self._create_partial_callback(loop, wake_word="") if is_in_followup else None
                         audio_data = await self._record_utterance(
-                            silence_duration=self.config.audio.vad_silence_duration,
+                            silence_duration=self._capture_silence_duration(command=is_in_followup),
                             # In standby, long background speech can keep VAD
                             # open indefinitely and postpone wake-word checks.
                             # Commands are short; cap each candidate while the
@@ -1611,13 +1682,20 @@ class AdamDaemon:
                                         continue
                             else:
                                 speaker_allowed, speaker_similarity = await self._speaker_allowed(
-                                    audio_data, include_score=True
+                                    audio_data,
+                                    include_score=True,
+                                    log_rejected_transcript=False,
                                 )
                                 if not speaker_allowed:
                                     transcript, wake_transcript_confidence = await asyncio.to_thread(
                                         self._transcribe_wake_candidate,
                                         audio_data,
                                         with_confidence=True,
+                                    )
+                                    self._log_heard_transcript(
+                                        self._active_heard_capture_id,
+                                        transcript,
+                                        "speaker-rejected-wake-check",
                                     )
                                     if not _should_attempt_speaker_isolation(
                                         transcript or "",
@@ -1888,7 +1966,7 @@ class AdamDaemon:
                                     print("[Mic] Listening for command...", flush=True)
                                     prompt_cb = self._create_partial_callback(loop, wake_word="")
                                     prompt_audio = await self._record_utterance(
-                                        silence_duration=self.config.audio.vad_silence_duration,
+                                        silence_duration=self._capture_silence_duration(command=True),
                                         max_duration=self.config.audio.max_utterance_seconds,
                                         idle_threshold=self.config.audio.vad_threshold_idle,
                                         speaking_threshold=self.config.audio.vad_threshold_speaking,
@@ -1923,7 +2001,10 @@ class AdamDaemon:
                                 print(f"[Follow-up] Continuous conversation turn: \"{text}\"", flush=True)
                                 target_cmd = text
                             elif idea_listening and self.idea_router is not None:
-                                if self.speaker_verifier is None or not await self._speaker_allowed(audio_data):
+                                if self.speaker_verifier is None or not await self._speaker_allowed(
+                                    audio_data,
+                                    transcript_for_log=text,
+                                ):
                                     self.speculative_router.cancel_active()
                                     continue
                                 memory_text = extract_memory_command(text)
@@ -2023,7 +2104,7 @@ class AdamDaemon:
                         print("[Mic] Listening for prompt...")
                         prompt_cb = self._create_partial_callback(loop, wake_word="")
                         audio_data = await self._record_utterance(
-                            silence_duration=self.config.audio.vad_silence_duration,
+                            silence_duration=self._capture_silence_duration(command=True),
                             max_duration=self.config.audio.max_utterance_seconds,
                             idle_threshold=self.config.audio.vad_threshold_idle,
                             speaking_threshold=self.config.audio.vad_threshold_speaking,
@@ -2076,7 +2157,7 @@ class AdamDaemon:
                 else:
                     # 2. Otherwise record verbal response from user
                     audio_data = await self._record_utterance(
-                        silence_duration=self.config.audio.vad_silence_duration,
+                        silence_duration=self._capture_silence_duration(command=True),
                         max_duration=self.config.audio.max_utterance_seconds,
                         idle_threshold=self.config.audio.vad_threshold_idle,
                         speaking_threshold=self.config.audio.vad_threshold_speaking,
@@ -2165,6 +2246,17 @@ class AdamDaemon:
                                         arbiter=self.arbiter
                                     )
                                     await self.tts.speak_async(f"Started background transcoding with PID {pid}. I'll alert you when it's done.")
+                            elif action.get("type") == "linux_mcp_tool":
+                                action["_allowed_tools"] = action_scope
+                                spoken = await self.brain.run_confirmed_linux_mcp_action(action)
+                                print(f"[Adam] Response: {spoken}", flush=True)
+                                await self.tts.speak_async(spoken)
+                            elif action.get("type") == "custom_tool":
+                                spoken = await self.brain.run_confirmed_custom_tool(
+                                    action, allowed_tools=action_scope
+                                )
+                                print(f"[Adam] Response: {spoken}", flush=True)
+                                await self.tts.speak_async(spoken)
                             elif action.get("command"):
                                 cmd = str(action.get("command", "")).strip()
                                 summary = action.get("summary", "Action completed")

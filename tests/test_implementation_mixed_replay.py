@@ -328,9 +328,12 @@ async def test_mixed_fixture_dispatches_report_file_creation_and_synthetic_statu
         monkeypatch.setattr(
             system_telemetry,
             "os",
-            SimpleNamespace(statvfs=lambda _path: SimpleNamespace(
-                f_blocks=2, f_frsize=1024**3, f_bavail=1,
-            )),
+            SimpleNamespace(
+                statvfs=lambda _path: SimpleNamespace(
+                    f_blocks=2, f_frsize=1024**3, f_bavail=1,
+                ),
+                getpid=lambda: 4242,
+            ),
         )
         monkeypatch.setattr(
             system_telemetry, "shutil", SimpleNamespace(which=lambda _name: None)
@@ -389,10 +392,11 @@ async def test_mixed_fixture_dispatches_report_file_creation_and_synthetic_statu
         status_text = status_result["data"]
         assert status_text == (
             "CPU has 8 logical cores with load average 0.10, 0.20, 0.30. "
+            "CPU utilization percentage is unavailable; CPU load average is reported above. "
+            "Current process (Adam daemon): PID 4242. "
             "Memory is 64 percent in use (9.8 gigabytes used out of 15.3 gigabytes). "
             "Root storage has 1.0 gigabytes free out of 2.0 gigabytes. "
-            "GPU telemetry is unavailable; no supported GPU driver returned data. "
-            "CPU utilization percentage is unavailable; CPU load average is reported above."
+            "GPU telemetry is unavailable; no supported GPU driver returned data."
         )
         assert _outer_tool_result(brain.messages, client.call_ids["read"])["status"] == "returned"
         assert create_result["status"] == status_result["status"] == "returned"

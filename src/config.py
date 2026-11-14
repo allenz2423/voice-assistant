@@ -13,6 +13,7 @@ class AudioConfig(BaseModel):
     vad_threshold_speaking: float = 0.85
     wake_energy_floor: float = Field(default=0.0005, ge=0.0, le=0.1)
     vad_silence_duration: float = 1.25
+    vad_command_silence_duration: float | None = Field(default=None, gt=0.0, le=3.0)
     max_utterance_seconds: float = Field(default=60.0, ge=1.0, le=300.0)
 
 class WakeConfig(BaseModel):
@@ -24,6 +25,8 @@ class WakeConfig(BaseModel):
 class STTConfig(BaseModel):
     provider: str = "local"
     model_size: str = "qwen3-asr-1.7b"
+    beam_size: int = Field(default=1, ge=1, le=10)
+    partial_transcription_enabled: bool = False
     language: str = ""
     device: str = "Vulkan0"
     device_index: int = 0
@@ -324,6 +327,62 @@ class WebUIConfig(BaseModel):
             return "127.0.0.1"
         return cleaned
 
+
+# Voice-sized tool set for the general-purpose linux-mcp server: Adam keeps its
+# own file, shell, and web tools, and every exposed tool costs model context.
+DEFAULT_LINUX_MCP_DISABLED_CATEGORIES = (
+    "boot_kernel,command_execution,containers,filesystem,networking,packages,"
+    "scheduling,security,storage,users_identity,virtualization"
+)
+# Hardware tuning stays off so a misheard "yes" cannot change fan or GPU limits.
+DEFAULT_LINUX_MCP_DISABLED_TOOLS = (
+    "manage_fan_control,manage_gpu_power_limit,manage_powercap_limit,"
+    "manage_xe_gpu_frequency_limit"
+)
+
+
+class LinuxMCPConfig(BaseModel):
+    """The separately installed linux-mcp server (not bundled with Adam).
+
+    Disabled until configured; the default paths follow the conventional
+    checkout location and "~" is expanded.
+    """
+
+    enabled: bool = False
+    command: str = "uv"
+    args: list[str] = Field(
+        default_factory=lambda: [
+            "run", "--project", "~/linux-mcp-general-purpose", "--no-sync", "linux-mcp",
+        ]
+    )
+    cwd: str = "~/linux-mcp-general-purpose"
+    env: dict[str, str] = Field(
+        default_factory=lambda: {
+            "LINUX_MCP_DISABLE_CATEGORIES": DEFAULT_LINUX_MCP_DISABLED_CATEGORIES,
+            "LINUX_MCP_DISABLE_TOOLS": DEFAULT_LINUX_MCP_DISABLED_TOOLS,
+        }
+    )
+    startup_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    call_timeout_seconds: float = Field(default=110.0, ge=1.0, le=180.0)
+
+    @field_validator("command")
+    @classmethod
+    def validate_command(cls, command: str) -> str:
+        cleaned = command.strip()
+        if not cleaned:
+            raise ValueError("Linux MCP command cannot be empty.")
+        return cleaned
+
+
+class ComputerContextConfig(BaseModel):
+    """User-maintained, durable facts about this Adam host."""
+
+    profile: str = Field(default="", max_length=4000)
+    # Reuse the ambient desktop summary for this many seconds instead of
+    # observing the desktop on every turn; 0 observes every turn.
+    desktop_context_max_age_seconds: float = Field(default=20.0, ge=0.0, le=600.0)
+
+
 class AppConfig(BaseModel):
     audio: AudioConfig = Field(default_factory=AudioConfig)
     wake: WakeConfig = Field(default_factory=WakeConfig)
@@ -341,6 +400,8 @@ class AppConfig(BaseModel):
     telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     desktop: DesktopConfig = Field(default_factory=DesktopConfig)
     webui: WebUIConfig = Field(default_factory=WebUIConfig)
+    linux_mcp: LinuxMCPConfig = Field(default_factory=LinuxMCPConfig)
+    computer_context: ComputerContextConfig = Field(default_factory=ComputerContextConfig)
 
 def load_config(config_path: str = "config.yaml") -> AppConfig:
     p = Path(config_path)

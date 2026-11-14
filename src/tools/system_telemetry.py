@@ -32,17 +32,7 @@ def get_system_status() -> str:
     cpu_sample_started = time.monotonic()
     cpu_counters_before = _read_cpu_counters()
 
-    # 1. CPU Load & Cores
-    try:
-        with open("/proc/loadavg", "r") as f:
-            load = f.read().split()[:3]
-        with open("/proc/cpuinfo", "r") as f:
-            cores = len([line for line in f if line.startswith("processor")])
-        parts.append(f"CPU has {cores} logical cores with load average {load[0]}, {load[1]}, {load[2]}.")
-    except Exception:
-        pass
-
-    # 2. RAM Usage
+    # 1. RAM Usage
     try:
         mem = {}
         with open("/proc/meminfo", "r") as f:
@@ -58,7 +48,7 @@ def get_system_status() -> str:
     except Exception:
         pass
 
-    # 3. Disk Storage
+    # 2. Disk Storage
     try:
         st = os.statvfs("/")
         total_disk = (st.f_blocks * st.f_frsize) / (1024 ** 3)
@@ -68,7 +58,7 @@ def get_system_status() -> str:
     except Exception:
         pass
 
-    # 4. GPU Telemetry (NVIDIA, AMD, or generic sysfs)
+    # 3. GPU Telemetry (NVIDIA, AMD, or generic sysfs)
     gpu_found = False
     if shutil.which("nvidia-smi"):
         try:
@@ -111,20 +101,38 @@ def get_system_status() -> str:
     if not gpu_found:
         parts.append("GPU telemetry is unavailable; no supported GPU driver returned data.")
 
-    # Sample over at least 100 ms when the remaining status checks were faster.
-    # This is only done for an explicit status request, and avoids another tool
-    # or model turn while returning an actual busy percentage instead of load.
+    # 4. Measure CPU utilization over at least 100 ms sample window
+    cpu_percent = None
     if cpu_counters_before is not None:
         sample_elapsed = time.monotonic() - cpu_sample_started
         if sample_elapsed < 0.1:
             time.sleep(0.1 - sample_elapsed)
         cpu_percent = _cpu_utilization_percent(cpu_counters_before, _read_cpu_counters())
+
+    # 5. Place CPU metrics and daemon process PID at the front of the status report
+    try:
+        with open("/proc/loadavg", "r") as f:
+            load = f.read().split()[:3]
+        with open("/proc/cpuinfo", "r") as f:
+            cores = len([line for line in f if line.startswith("processor")])
+        cpu_sentence = f"CPU has {cores} logical cores with load average {load[0]}, {load[1]}, {load[2]}."
         if cpu_percent is not None:
-            parts.append(f"CPU utilization was {cpu_percent:.0f} percent during this status sample.")
+            cpu_sentence += f" CPU utilization was {cpu_percent:.0f} percent during this status sample."
         else:
-            parts.append("CPU utilization percentage is unavailable; CPU load average is reported above.")
-    else:
-        parts.append("CPU utilization percentage is unavailable; CPU load average is reported above.")
+            cpu_sentence += " CPU utilization percentage is unavailable; CPU load average is reported above."
+    except Exception:
+        # Keep the measured utilization even when /proc load/core data is unreadable.
+        cpu_sentence = (
+            f"CPU utilization was {cpu_percent:.0f} percent during this status sample."
+            if cpu_percent is not None
+            else "CPU utilization percentage is unavailable."
+        )
+    # The daemon PID is supplementary; failing to read it must never drop the CPU metrics.
+    try:
+        cpu_sentence += f" Current process (Adam daemon): PID {os.getpid()}."
+    except Exception:
+        pass
+    parts.insert(0, cpu_sentence)
 
     if not parts:
         return "Unable to collect system status."
@@ -157,8 +165,9 @@ def list_processes(sort_by: Optional[str] = "cpu", limit: int = 5) -> str:
                 pid, cpu, mem, comm = p[0], p[1], p[2], p[3]
                 if pid == str(sampler.pid):
                     continue
+                daemon_tag = " (Adam daemon)" if pid == str(os.getpid()) else ""
                 formatted.append(
-                    f"{comm} (PID {pid}): {cpu}% CPU (single-core-equivalent lifetime average), {mem}% RAM"
+                    f"{comm} (PID {pid}{daemon_tag}): {cpu}% CPU (single-core-equivalent lifetime average), {mem}% RAM"
                 )
                 if len(formatted) >= num:
                     break

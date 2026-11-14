@@ -308,10 +308,16 @@ def test_hyprland_swap_named_windows(monkeypatch):
         result = swap_windows("Firefox", "Terminal")
 
     assert "Swapped the positions" in result
-    assert mock_run.call_args_list[1].args[0] == [
+
+    def argv(call):
+        # Dispatch uses the PATH-resolved binary; compare the command, not its location.
+        cmd = list(call.args[0])
+        return [os.path.basename(cmd[0]), *cmd[1:]]
+
+    assert argv(mock_run.call_args_list[1]) == [
         "hyprctl", "dispatch", "focuswindow", "address:0x111"
     ]
-    assert mock_run.call_args_list[2].args[0] == [
+    assert argv(mock_run.call_args_list[2]) == [
         "hyprctl", "dispatch", "swapwindow", "address:0x222"
     ]
 
@@ -477,7 +483,7 @@ async def test_brain_reprompts_for_summary_instead_of_speaking_raw_tool_result()
 
 
 @pytest.mark.asyncio
-async def test_brain_stops_after_three_empty_completion_recoveries():
+async def test_brain_stops_after_one_empty_completion_recovery():
     from src.llm.brain import AdamBrain
 
     class DummyClient:
@@ -521,10 +527,11 @@ async def test_brain_stops_after_three_empty_completion_recoveries():
         await brain.process_user_utterance("What's on my browser right now?")
 
     assert tts.spoken == [
-        "The model returned no usable answer or action after three recovery attempts. "
+        "The model returned no usable answer or action after one recovery attempt. "
         "I stopped without repeating any desktop actions. Please try again."
     ]
-    assert brain.llm_client.chat_calls == 5
+    # Tool call, empty answer, one recovery reprompt that is also empty.
+    assert brain.llm_client.chat_calls == 3
     assert "SENSITIVE RAW RESULT" not in " ".join(tts.spoken)
 
 def test_multilingual_wake_word_detection():

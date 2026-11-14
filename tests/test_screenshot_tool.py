@@ -23,7 +23,12 @@ def test_capture_screenshot_returns_png_bytes():
     def run(command, **kwargs):
         calls.append(command)
         if command == ["hyprctl", "activewindow", "-j"]:
-            return SimpleNamespace(returncode=0, stdout='{"monitor":1}', stderr=b"")
+            # Window scope is bound to the focused window's identity and bounds.
+            return SimpleNamespace(
+                returncode=0,
+                stdout='{"address":"0xabc","class":"test","monitor":1,"at":[10,10],"size":[40,30]}',
+                stderr=b"",
+            )
         if command == ["hyprctl", "monitors", "-j"]:
             return SimpleNamespace(
                 returncode=0,
@@ -40,7 +45,9 @@ def test_capture_screenshot_returns_png_bytes():
         "src.tools.desktop.get_active_backend", return_value=desktop.HyprlandBackend()
     ), patch(
         "src.tools.desktop.subprocess.run", side_effect=run
-    ), patch("src.tools.desktop._active_window_geometry", return_value=(10, 10, 40, 30)):
+    ), patch(
+        "src.tools.desktop._connect_hyprland_focus_event_socket", return_value=SimpleNamespace(close=lambda: None)
+    ), patch("src.tools.desktop._hyprland_focus_changed", return_value=False):
         image = desktop.capture_screenshot()
 
     with Image.open(BytesIO(image)) as captured:

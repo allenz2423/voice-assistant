@@ -161,3 +161,53 @@ async def test_provider_retries_stop_at_three_and_do_not_retry_permanent_errors(
     with pytest.raises(asyncio.CancelledError):
         await client._chat_with_retries(cancelled, [], [], None, None)
     assert cancelled.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_reasoning_disabled_retry_sends_explicit_openrouter_override(monkeypatch):
+    import aiohttp
+    from src.llm.provider import UniversalLLMClient
+
+    requests = []
+
+    class Response:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def json(self):
+            return {"choices": [{"message": {"content": "I can't adjust that setting."}}]}
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def post(self, _url, *, json, **_kwargs):
+            requests.append(json)
+            return Response()
+
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    client = UniversalLLMClient(SimpleNamespace(llm=LLMConfig(
+        provider="custom",
+        api_base="https://openrouter.ai/api/v1",
+        cloud_model="deepseek/deepseek-v4.1-flash",
+        think=True,
+    )))
+
+    result = await client.chat_without_reasoning(
+        [{"role": "user", "content": "Turn the volume up"}],
+        tools=[],
+    )
+
+    assert result["content"] == "I can't adjust that setting."
+    assert requests[0]["reasoning"] == {"enabled": False}

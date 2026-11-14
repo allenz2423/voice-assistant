@@ -7,6 +7,7 @@ import threading
 from collections import deque
 from src.audio.earcon import resolve_pulse_device_index, setup_audio_routing
 from src.telemetry.events import emit_event, get_speech_role, new_span_id
+from src.execution.background import spawn
 
 MONTH_NAMES = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
@@ -378,7 +379,7 @@ class StreamingVoiceSynthesizer:
 
     def speak_now(self, text: str):
         """Non-blocking fire-and-forget speech."""
-        asyncio.create_task(self.speak_async(text))
+        spawn(self.speak_async(text), name="tts-speak-now")
 
     def _is_speaker_echo(self, transcribed_text: str, max_age: float = 25.0) -> bool:
         """Determines if the transcribed text is an acoustic echo of assistant's own speech."""

@@ -87,6 +87,7 @@ async def test_monitor_execution_interrupt_stops_on_explicit_wake_phrase():
     app.stream.is_assistant_speaking = False
     app.stream.vad = MagicMock()
     app.stream.vad.is_speech.return_value = (True, 0.95)
+    app._is_speech = AsyncMock(return_value=(True, 0.95))
     app.tts = MagicMock()
     app.tts.pending_barge_in_text = None
     app.earcon = MagicMock()

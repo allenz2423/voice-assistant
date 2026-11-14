@@ -8,6 +8,7 @@ audio:
   vad_threshold_speaking: 0.88
   wake_energy_floor: 0.0005 # Skip wake-model inference below this normalized RMS; set 0 to disable gating
   vad_silence_duration: 1.25  # seconds of sustained silence to finalize utterance (allows natural pauses)
+  vad_command_silence_duration: null # Optional shorter silence threshold after wake confirmation; null uses vad_silence_duration
   max_utterance_seconds: 60.0  # hard cap per captured user utterance
 
 wake:
@@ -19,6 +20,8 @@ wake:
 stt:
   provider: "local"        # "local" | "openai" | "openrouter" | "custom"
   model_size: "small.en" # Faster-Whisper small.en is the portable CPU default; or "qwen3-asr-1.7b" for Vulkan GPU
+  beam_size: 1 # Faster greedy decoding; raise to 5 for stronger Whisper decoding when GPU headroom is available
+  partial_transcription_enabled: false # Runs extra ASR during capture; enable only when partial decoding does not stall mic capture
   language: ""             # Qwen3-ASR auto-detects; leave empty for auto-detection or language code for whisper
   device: "cpu"
   device_index: -1
@@ -87,6 +90,23 @@ computer_control:
   ocr_preload_on_startup: false # Load OCR on the first screen read to save idle RAM and CPU; enabling reduces first-read latency
   ocr_device: null # Optional: null uses CPU on demand; select cuda to use GPU OCR
   ocr_gpu_uuid: "" # Required with cuda; exact NVIDIA UUID for OCR only
+
+linux_mcp:
+  enabled: false # Set true after installing the separate linux-mcp server (not bundled with Adam)
+  command: "uv"
+  args: ["run", "--project", "~/linux-mcp-general-purpose", "--no-sync", "linux-mcp"] # "~" is expanded
+  cwd: "~/linux-mcp-general-purpose"
+  env: # Only desktop-session variables are inherited; these use the server's own startup filters
+    # Voice-sized tool set (desktop, system, processes, hardware, power): about 54 of 266 tools.
+    LINUX_MCP_DISABLE_CATEGORIES: "boot_kernel,command_execution,containers,filesystem,networking,packages,scheduling,security,storage,users_identity,virtualization"
+    # Hardware tuning stays off so a misheard "yes" cannot change fan or GPU limits.
+    LINUX_MCP_DISABLE_TOOLS: "manage_fan_control,manage_gpu_power_limit,manage_powercap_limit,manage_xe_gpu_frequency_limit"
+  startup_timeout_seconds: 20.0
+  call_timeout_seconds: 110.0 # Includes the portal's bounded user-consent wait
+
+computer_context:
+  profile: "" # Optional durable facts and device roles for this host; this text is sent to the model, so do not put secrets here
+  desktop_context_max_age_seconds: 20.0 # Reuse the ambient window/workspace summary this long; desktop actions refresh it immediately; 0 observes every turn
 
 computer_vision:
   enabled: false # Optional OmniParser detector; overlays numbered candidate controls on computer_control screenshots

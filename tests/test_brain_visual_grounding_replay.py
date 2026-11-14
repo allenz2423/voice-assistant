@@ -166,15 +166,35 @@ def _config():
     ))
 
 
+def _fixture_session_environ(root) -> dict[str, str]:
+    """Scoped X11 session whose PATH holds stub tools, as the controller now
+    resolves every command through the selected session's PATH."""
+    bin_dir = root / "session-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for tool in ("xdotool", "xprop", "xwininfo", "wmctrl", "xclip"):
+        stub = bin_dir / tool
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    return {"XDG_SESSION_TYPE": "x11", "DISPLAY": ":fixture", "PATH": str(bin_dir)}
+
+
+def _tool_argv(args) -> list[str]:
+    """Report argv with the session-resolved executable reduced to its tool name."""
+    call = list(args)
+    if call and isinstance(call[0], str) and "/" in call[0]:
+        call[0] = call[0].rsplit("/", 1)[1]
+    return call
+
+
 @pytest.mark.asyncio
-async def test_visual_grounding_evidence_reaches_model_and_fresh_action(monkeypatch):
+async def test_visual_grounding_evidence_reaches_model_and_fresh_action(monkeypatch, tmp_path):
     from src.llm.brain import AdamBrain
     from src.tools.computer_control import ComputerController
 
     input_calls = []
 
     def fake_runner(args, **_kwargs):
-        input_calls.append(list(args))
+        input_calls.append(_tool_argv(args))
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     grounder_images = []
@@ -189,7 +209,7 @@ async def test_visual_grounding_evidence_reaches_model_and_fresh_action(monkeypa
     controller = ComputerController(
         screenshot_fn=lambda: RAW_SCREENSHOT,
         runner=fake_runner,
-        environ={"XDG_SESSION_TYPE": "x11", "DISPLAY": ":fixture"},
+        environ=_fixture_session_environ(tmp_path),
         visual_grounder=grounder,
         screenshot_delay_seconds=0,
     )
@@ -268,7 +288,7 @@ async def test_visual_grounding_evidence_reaches_model_and_fresh_action(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_brain_repeat_action_guard_uses_raw_frames_when_overlays_change(monkeypatch):
+async def test_brain_repeat_action_guard_uses_raw_frames_when_overlays_change(monkeypatch, tmp_path):
     from unittest.mock import patch
 
     from src.llm.brain import AdamBrain
@@ -277,7 +297,7 @@ async def test_brain_repeat_action_guard_uses_raw_frames_when_overlays_change(mo
     input_calls = []
 
     def fake_runner(args, **_kwargs):
-        input_calls.append(list(args))
+        input_calls.append(_tool_argv(args))
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     overlay_images = [
@@ -295,7 +315,7 @@ async def test_brain_repeat_action_guard_uses_raw_frames_when_overlays_change(mo
     controller = ComputerController(
         screenshot_fn=lambda: RAW_SCREENSHOT,
         runner=fake_runner,
-        environ={"XDG_SESSION_TYPE": "x11", "DISPLAY": ":fixture"},
+        environ=_fixture_session_environ(tmp_path),
         visual_grounder=grounder,
         screenshot_delay_seconds=0,
     )

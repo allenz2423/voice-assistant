@@ -588,9 +588,24 @@ def test_partial_endpoint_callback_applies_analyzer_timeout():
     assert asyncio.run(exercise()) == 0.37
 
 
-def test_wake_stage_stt_events_share_the_capture_trace(tmp_path, monkeypatch):
+def test_partial_transcription_can_be_disabled_to_keep_capture_nonblocking():
+    from types import SimpleNamespace
+    from src.main import AdamDaemon
+
+    daemon = AdamDaemon.__new__(AdamDaemon)
+    daemon.config = SimpleNamespace(stt=SimpleNamespace(
+        provider="local", partial_transcription_enabled=False,
+    ))
+
+    assert daemon._create_partial_callback(None) is None
+
+
+def test_wake_stage_stt_events_share_capture_trace_and_log_input_timing(
+    tmp_path, monkeypatch, capsys
+):
     import threading
     from types import SimpleNamespace
+    import numpy as np
     from src.main import AdamDaemon
 
     monkeypatch.setattr(telemetry, "_writer", None)
@@ -600,10 +615,54 @@ def test_wake_stage_stt_events_share_the_capture_trace(tmp_path, monkeypatch):
     daemon.config = SimpleNamespace(stt=SimpleNamespace(
         provider="local", model_size="small.en", cloud_model=""
     ))
+    daemon.stream = SimpleNamespace(sample_rate=16000)
     daemon._stt_lock = threading.Lock()
     daemon.stt = SimpleNamespace(transcribe=lambda _audio: "hey adam")
 
-    assert daemon._transcribe_stt(object(), kind="wake") == "hey adam"
+    assert daemon._transcribe_stt(np.zeros(8000, dtype=np.float32), kind="wake") == "hey adam"
     rows = [json.loads(line) for line in (tmp_path / "stt.jsonl").read_text().splitlines()]
     assert [row["event"] for row in rows] == ["stt.started", "stt.completed"]
     assert {row["trace_id"] for row in rows} == {"capture-trace"}
+    assert rows[0]["attributes"]["input_seconds"] == 0.5
+    assert rows[1]["attributes"]["input_seconds"] == 0.5
+    assert rows[1]["attributes"]["lock_wait_ms"] >= 0
+    timing_log = capsys.readouterr().out
+    assert "input_seconds=0.5" in timing_log
+    assert "lock_wait_ms=" in timing_log
+
+
+def test_status_keeps_cpu_metrics_when_daemon_pid_is_unavailable(monkeypatch):
+    """The supplementary PID clause must never drop the CPU load/core report."""
+    import io
+    from types import SimpleNamespace
+
+    from src.tools import system_telemetry
+
+    proc = {
+        "/proc/loadavg": "0.10 0.20 0.30 1/100 4242\n",
+        "/proc/cpuinfo": "processor\t: 0\nprocessor\t: 1\n",
+        "/proc/meminfo": "MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n",
+    }
+    real_open = open
+
+    def fake_open(path, mode="r", *args, **kwargs):
+        if str(path) in proc:
+            return io.StringIO(proc[str(path)])
+        if str(path).startswith("/proc/"):
+            raise FileNotFoundError(path)
+        return real_open(path, mode, *args, **kwargs)
+
+    def broken_getpid():
+        raise OSError("pid unavailable")
+
+    monkeypatch.setattr(system_telemetry, "open", fake_open, raising=False)
+    monkeypatch.setattr(system_telemetry, "_read_cpu_counters", lambda: None)
+    monkeypatch.setattr(system_telemetry, "shutil", SimpleNamespace(which=lambda _name: None))
+    monkeypatch.setattr(system_telemetry, "os", SimpleNamespace(
+        statvfs=lambda _path: SimpleNamespace(f_blocks=2, f_frsize=1024**3, f_bavail=1),
+        getpid=broken_getpid,
+    ))
+
+    status = system_telemetry.get_system_status()
+    assert status.startswith("CPU has 2 logical cores with load average 0.10, 0.20, 0.30.")
+    assert "PID" not in status

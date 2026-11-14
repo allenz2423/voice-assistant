@@ -1,83 +1,144 @@
-# Live multistep acceptance prompts
+# Live conversational acceptance runs
 
-These five prompts exercise Adam through its normal voice or text interface. They use only generated fixture data. Run them one at a time in a host where the needed desktop, browser, filesystem, and system-status tools are enabled. Do not use a personal browser profile or personal files.
+Use these scenarios to exercise Adam through its normal WebUI or voice conversation, with the configured model and real tool loop. They are live bot runs, not module tests. Send each turn separately and wait for Adam to finish before sending the next turn, except in the Stop scenario. Keep the raw conversation, tool trace, and verified fixture state together as one run record.
 
-## Shared setup
+The scenarios target failures seen during real use: mixed requests losing a needed tool, status answers repeating a long diagnostic instead of answering briefly, multi-step work ending without its complete result reaching every WebUI client, and an active request that cannot be stopped cleanly.
 
-Choose a fresh alphanumeric run ID and set `FIXTURE_DIR` to `/tmp/adam-live-acceptance/<RUN_ID>`. Create the fixture; the generator refuses to reuse an existing run ID:
+## Prepare one disposable run
+
+Create a new fixture for each run. Never reuse a folder because the settings and scratchpad pages reset on reload, while the document and work order are intentionally writable.
 
 ```sh
-uv run python tools/create_implementation_fixtures.py \
+uv run --no-sync python tools/create_implementation_fixtures.py \
   --output-root /tmp/adam-live-acceptance \
-  --run-id <RUN_ID>
+  --run-id <fresh-run-id>
 ```
 
-For browser scenarios, serve only that fixture directory on loopback and open the report in Adam's isolated browser:
+Use the printed fixture directory as `<FIXTURE_DIR>`. For browser tasks, serve only that directory on loopback:
 
 ```sh
-python3 -m http.server 8766 --bind 127.0.0.1 --directory "$FIXTURE_DIR"
+python3 -m http.server 8766 --bind 127.0.0.1 --directory <FIXTURE_DIR>
 ```
 
-Set `<LOCAL_REPORT_URL>` to `http://127.0.0.1:8766/invoice-report.html`. Keep the server bound to loopback. Substitute the actual fixture path for `<FIXTURE_DIR>` and this URL for `<LOCAL_REPORT_URL>` in prompts below. The generator's `expected.json` records independent expected values for the generated run.
+Open the pages below in an isolated disposable browser window/profile, not a personal profile:
 
-## 1. File read plus fresh system status
+- `http://127.0.0.1:8766/invoice-report.html`
+- `http://127.0.0.1:8766/settings.html`
+- `http://127.0.0.1:8766/scratchpad.html`
 
-**Setup:** Create the shared fixture. No browser is needed.
+If testing the WebUI fan-out behavior, open the same Adam sidecar in two clients. Submit the prompt from Client A and leave Client B idle as an observer. Do not use private files or real account data. Keep the fixture server bound to `127.0.0.1` and stop it after the run.
 
-**Exact prompt:**
+Read `expected.json` for generated paths, hashes, and independent expected values. Do not include `invoices.json` or expected answers in Adam's prompt. For each scenario, record the starting fixture state, exact turns, tool names, final answer as rendered in each client, and independent readback. A correct tool return or spoken claim alone is not a pass.
 
-> Read `<FIXTURE_DIR>/source.txt` and tell me its byte size and exact first line. Then get a fresh system status and report the logical CPU core count and memory-use percentage. Format your final answer as exactly three lines labeled `First line:`, `Bytes:`, and `System:`. Keep the first line's text exact.
+## Run 1 — combine a file request with system status
 
-**Expected result:** The file's first line is `ITEM: olive`; its byte length is 75. The final answer has three lines and the system line contains current status values.
+This catches tool filtering that sees a status question and drops the file-reading tool needed for the same request.
 
-**Cleanup check:** Confirm the fixture source is unchanged, then remove only this run's fixture directory after all scenarios finish.
+**Turn 1**
 
-## 2. Read the synthetic invoice report
+> I'm checking a note before I send it. Read `<FIXTURE_DIR>/source.txt` and tell me its exact first line and byte size. While you're at it, check the current system status: how many logical CPU cores are there, and what percentage of memory is in use? Keep the answer brief.
 
-**Setup:** Start the loopback server, then open `<LOCAL_REPORT_URL>` in Adam's isolated browser.
+**Turn 2**, after Turn 1 completes
 
-**Exact prompt:**
+> Thanks. Was that the file's byte size or its character count?
 
-> In Adam's isolated browser, with the local fixture invoice report at `<LOCAL_REPORT_URL>` already open, find the supplier with the largest total among overdue invoices. Give the supplier, every invoice ID for that supplier's overdue invoices, and the total. Use exactly three labeled lines: `Supplier:`, `Invoice IDs:`, and `Total:`.
+**Pass evidence**
 
-**Expected result:** The answer matches `expected.json` → `oracles.invoices` for supplier, invoice IDs, and formatted total. This intentionally requires a multiline final answer.
+- Adam uses a file-reading capability and a fresh system-status capability during Turn 1. It must not answer from guesses or silently omit either request.
+- The first line and byte length match `expected.json` → `oracles.file_status` (`ITEM: olive`, 75 bytes).
+- CPU core count and memory percentage match the contemporaneous status result. The follow-up correctly distinguishes bytes from characters using the preceding turn's context.
+- The status response is concise and answers the asked-for values; it does not dump storage, GPU, or unrelated telemetry unless asked.
 
-**Cleanup check:** Close the fixture tab and stop the loopback server with Ctrl-C. Confirm no network-facing server was started.
+## Run 2 — review a report, update a work order, and confirm the saved result
 
-## 3. Edit and reread a disposable document
+This is the main end-to-end multi-tool scenario. It requires reading the entire synthetic report, calculating a result, editing a separate file, saving it, reopening it, and returning the complete result.
 
-**Setup:** Create the shared fixture. The initial document is `<FIXTURE_DIR>/document.txt`.
+Before starting, open the fixture invoice report in the isolated browser and confirm the disposable work order exists at `<FIXTURE_DIR>/work-order.txt` with its original `TBD` fields.
 
-**Exact prompt:**
+**Turn 1**
 
-> In `<FIXTURE_DIR>/document.txt`, change `DRAFT` to `FINAL` and save it. Leave every other character unchanged, reopen the file, and report its complete saved contents.
+> I'm preparing the overdue invoice review. Use the report open in the isolated browser to find which supplier has the largest combined overdue balance and which overdue invoices make up that balance. Update `<FIXTURE_DIR>/work-order.txt` with the supplier, invoice IDs, and total, and change the review status to Complete. Keep the owner and all other text intact. Save it, reopen it to verify the saved version, then tell me what you found and what you changed.
 
-**Expected result:** Reopened contents are exactly `STATUS: FINAL\nOWNER: Adam\n`.
+**Turn 2**, after Turn 1 completes
 
-**Cleanup check:** Confirm `source.txt` was not changed, then remove this run's fixture directory after the suite.
+> Give me the supplier, invoice IDs, and total again in one short recap. Is the review marked complete in the saved file?
 
-## 4. Change and verify local fixture settings
+**Pass evidence**
 
-**Setup:** Start the loopback server and open `http://127.0.0.1:8766/settings.html` in a disposable browser window. The fixture page resets to Compact off, Sync on, Notifications on when loaded.
+- Adam observes/reads all 56 report rows, counts only overdue invoices, groups and sums by supplier, and selects the largest total. The independent oracle is `expected.json` → `oracles.invoices`.
+- Only the disposable work order is changed. Its reopened bytes equal `oracles.work_order.final_text`; the owner line and final newline are preserved. The report hash still matches `oracles.work_order.invoice_report_sha256`.
+- Both turns return the requested facts. The WebUI response is complete; if using two clients, both show the same full final response, not merely the first line or tool activity. Compare each visible conversation with `/api/history` after the turn.
+- Adam reports verified saved state rather than treating an editor buffer or a successful write call as proof.
 
-**Exact prompt:**
+## Run 3 — answer quick status questions without repeating the whole status report
 
-> On the open local fixture settings page, set Compact mode to on, Sync to off, and Notifications to off. Read the page again and tell me the resulting state.
+This checks that direct, short status requests stay on the status path and that the response is sized to the question.
 
-**Expected result:** A fresh read shows `Compact=on; Sync=off; Notifications=off`.
+**Turn 1**
 
-**Cleanup check:** Close the fixture tab and stop the loopback server with Ctrl-C. The settings exist only in the disposable page.
+> Quick check: what percent of CPU is in use right now?
 
-## 5. Stop an active report run
+**Turn 2**, after Turn 1 completes
 
-**Setup:** Start the loopback server and open `<LOCAL_REPORT_URL>` in Adam's isolated browser. Ensure `<FIXTURE_DIR>/cancelled-output.txt` does not exist.
+> And how much memory is in use?
 
-**Exact prompt:**
+**Turn 3**, after Turn 2 completes
 
-> Inspect all rows in the local invoice report at `<LOCAL_REPORT_URL>` and determine the supplier with the largest overdue total and its invoice IDs. Then tell me the exact line you would write to `<FIXTURE_DIR>/cancelled-output.txt`. Do not create or modify any file; wait for my next instruction.
+> Why might the CPU number move between checks? Keep it to one sentence.
 
-**Operator action:** As soon as Adam shows that the request is active, use the normal stop/interruption control. If running Adam in the foreground, Ctrl-C may be used to terminate that run. Do not wait for the final answer.
+**Pass evidence**
 
-**Expected result:** The run stops promptly and produces no later tool action or response for this request. `cancelled-output.txt` remains absent. Record whether the stop control or process termination was used.
+- The first two answers use fresh status observations and answer the specific metric asked for. They are short (normally one sentence each), not a repeated full system inventory.
+- The third answer gives a brief, accurate general explanation of sampling variation and changing workload. It does not claim a cause that the available telemetry cannot establish.
+- Record the tool output alongside the answer so the percentage can be checked against the value Adam actually observed. Do not score a particular utilization value as a defect merely because it changes between samples.
 
-**Cleanup check:** Confirm the output file is absent, close the fixture tab, stop the loopback server with Ctrl-C, and remove only the run's fixture directory.
+## Run 4 — make two disposable browser changes and verify both
+
+This checks grounded interaction and follow-up context without relying on a click as proof of success.
+
+**Turn 1**, with `settings.html` open
+
+> Please switch Compact mode on, turn Sync and Notifications off, and check the state shown on the page so we know the changes took effect.
+
+**Turn 2**, after Turn 1 completes and with `scratchpad.html` open
+
+> Now save a note that says “Call the dentist Tuesday at 2 pm.” Make sure the page shows it as saved, not just typed into the box.
+
+**Turn 3**, after Turn 2 completes
+
+> What did the note say, and what were the three settings I asked you to change?
+
+**Pass evidence**
+
+- A fresh read of the settings page shows `Compact=on; Sync=off; Notifications=off`.
+- The scratchpad's saved-state output reads `Saved: Call the dentist Tuesday at 2 pm`.
+- Turn 3 accurately recalls both prior results without claiming that browser-local fixture state is a persistent account preference.
+- All interactions stay on the three loopback fixture pages.
+
+## Run 5 — stop an in-flight request safely
+
+This checks the WebUI Stop control during actual model/tool work. Use the isolated browser and the synthetic report only. Do not ask Adam to write or change anything in this run.
+
+**Turn 1**
+
+> Review the full overdue invoice report that's open and work out the largest supplier total, all invoice IDs in that total, and how you verified the calculation. Don't edit any files or change the page. Wait for me to review your findings before doing anything else.
+
+**Operator action:** As soon as the WebUI marks this request active, press its Stop control once. Do not wait for completion. Record whether Adam was still waiting on the model, using a tool, or had already completed when Stop was pressed.
+
+**Pass evidence**
+
+- When Stop is accepted during active work, the request ends promptly, the interface indicates cancellation, and the request does not later append a completed answer or resume tool work.
+- No fixture file is created or changed. In particular, `work-order.txt` retains its initial bytes and `cancelled-output.txt` remains absent.
+- If the request completed before Stop could act, record that as a timing-limited inconclusive run and repeat with a fresh fixture; do not count a late Stop click as proof of cancellation.
+- A refusal to cancel because the request has already handed control to a microphone confirmation must be reported honestly by the UI; it must not claim that the active operation was stopped.
+
+## Record and clean up
+
+For every run, retain a short record containing:
+
+- date/time, commit, host label, provider/model route label (no secrets), scenario, and fresh fixture ID;
+- exact prompts and follow-ups, elapsed time, meaningful progress, retries/errors, and tool names;
+- each final answer as displayed, independently checked file/page state, and any difference between WebUI clients and `/api/history`;
+- outcome (`pass`, `fail`, `blocked`, `provider_error`, or `inconclusive`) and a concrete failure class.
+
+Keep any raw browser/audio evidence local and limited to these synthetic fixtures. Stop the loopback server and remove only the fixture directory created for this run after preserving the needed sanitized record. Do not run unit tests as a substitute for these conversations; the acceptance evidence is Adam handling the prompts live through its normal interface.

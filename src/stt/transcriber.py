@@ -6,6 +6,7 @@ import asyncio
 import io
 import wave
 import threading
+import re
 import numpy as np
 
 def _load_whisper_model_class(device: str = "cuda"):
@@ -31,11 +32,25 @@ CLOUD_STT_PROVIDERS = frozenset({"cloud", "openai", "openrouter", "custom"})
 
 class WhisperTranscriber:
     """Hardware-accelerated Speech-to-Text engine using faster-whisper on CUDA or CPU."""
-    def __init__(self, model_size="distil-large-v3", device="cuda", device_index=0, compute_type="int8_float32"):
+    # Default for instances built without __init__ (and any path reached before
+    # it runs): decoding must not fail and silently return an empty transcript.
+    beam_size = 1
+
+    def __init__(
+        self,
+        model_size="distil-large-v3",
+        device="cuda",
+        device_index=0,
+        compute_type="int8_float32",
+        beam_size=1,
+    ):
         self.model_size = model_size
         self.device = device
         self.device_index = device_index
         self.compute_type = compute_type
+        self.beam_size = int(beam_size)
+        if not 1 <= self.beam_size <= 10:
+            raise ValueError("Whisper beam_size must be between 1 and 10")
         try:
             self.cpu_threads = max(1, min(256, int(os.environ.get("ADAM_CPU_THREADS", "4"))))
         except (TypeError, ValueError):
@@ -87,7 +102,7 @@ class WhisperTranscriber:
         try:
             segments, _ = self.model.transcribe(
                 audio_norm,
-                beam_size=1,
+                beam_size=self.beam_size,
                 language="en",
                 vad_filter=False
             )
@@ -105,10 +120,14 @@ class WhisperTranscriber:
 
 class Qwen3Transcriber:
     """Hardware-accelerated Speech-to-Text engine using Qwen3-ASR-1.7B via transcribe-cpp."""
+    FALLBACK_CHUNK_SECONDS = 6.0
+    FALLBACK_OVERLAP_SECONDS = 0.5
+
     def __init__(self, model_size="qwen3-asr-1.7b", device="Vulkan0", language=""):
         import transcribe_cpp
         from huggingface_hub import hf_hub_download
 
+        self._output_truncated_error = transcribe_cpp.OutputTruncated
         quant = "Q4_K_M" if "q4" in model_size.lower() else "Q8_0"
         filename = f"Qwen3-ASR-1.7B-{quant}.gguf"
         repo_id = "handy-computer/Qwen3-ASR-1.7B-gguf"
@@ -135,19 +154,95 @@ class Qwen3Transcriber:
         dev_desc = f"{selected_dev.name} ({selected_dev.description})" if selected_dev else "CPU"
         print(f"[STT] Initializing Qwen3-ASR-1.7B on {dev_desc}...")
         self.model = transcribe_cpp.Model(self.model_path, device=selected_dev)
+        self._session_lock = threading.Lock()
+        self._session = None
         print("[STT] Qwen3-ASR-1.7B loaded successfully!")
+
+    def _transcribe_once(self, audio_data: np.ndarray) -> str:
+        with self._session_lock:
+            session = self._session
+            if session is None:
+                session = self.model.session()
+                self._session = session
+            # transcribe.cpp's Qwen3-ASR family currently rejects every
+            # explicit language value; omit it to use model auto-detection.
+            try:
+                return session.run(audio_data).text.strip()
+            except BaseException:
+                # A failed or truncated run can leave native session state dirty.
+                # Reopen lazily so recovery and chunked retries use a clean context.
+                self._session = None
+                try:
+                    session.close()
+                except Exception:
+                    pass
+                raise
+
+    @staticmethod
+    def _merge_chunk_text(previous: str, current: str) -> str:
+        previous = previous.strip()
+        current = current.strip()
+        if not previous:
+            return current
+        if not current:
+            return previous
+
+        previous_words = previous.split()
+        current_words = current.split()
+        clean_previous = [re.sub(r"[^\w]", "", word).casefold() for word in previous_words]
+        clean_current = [re.sub(r"[^\w]", "", word).casefold() for word in current_words]
+        overlap = 0
+        for count in range(1, min(len(clean_previous), len(clean_current)) + 1):
+            if clean_previous[-count:] == clean_current[:count]:
+                overlap = count
+
+        if overlap:
+            return " ".join((*previous_words, *current_words[overlap:])).strip()
+        return f"{previous} {current}".strip()
+
+    def _transcribe_truncated_audio(self, audio_data: np.ndarray) -> str:
+        sample_rate = 16000
+        chunk_samples = int(self.FALLBACK_CHUNK_SECONDS * sample_rate)
+        overlap_samples = int(self.FALLBACK_OVERLAP_SECONDS * sample_rate)
+        transcripts = []
+        start = 0
+
+        while start < len(audio_data):
+            end = min(len(audio_data), start + chunk_samples)
+            try:
+                transcript = self._transcribe_once(audio_data[start:end])
+            except Exception as exc:
+                # Partial results on a generation-cap error can be hallucinated;
+                # only trust a complete result from a shorter retry window.
+                print(
+                    f"[STT] Qwen3-ASR fallback chunk failed ({type(exc).__name__}).",
+                    flush=True,
+                )
+                transcript = ""
+            transcripts.append(transcript)
+            if end == len(audio_data):
+                break
+            start = end - overlap_samples
+
+        merged = ""
+        for transcript in transcripts:
+            merged = self._merge_chunk_text(merged, transcript)
+        return merged
 
     def transcribe(self, audio_data: np.ndarray) -> str:
         """Transcribes 16kHz float32 mono audio array to text."""
         if audio_data is None or len(audio_data) < 1600:
             return ""
         try:
-            with self.model.session() as session:
-                # transcribe.cpp's Qwen3-ASR family currently rejects every
-                # explicit language value; omit it to use model auto-detection.
-                res = session.run(audio_data)
-                return res.text.strip()
+            return self._transcribe_once(audio_data)
         except Exception as e:
+            if isinstance(e, getattr(self, "_output_truncated_error", ())):
+                print(
+                    f"[STT] Qwen3-ASR output cap hit on {len(audio_data) / 16000:.1f}s audio; "
+                    f"retrying in {self.FALLBACK_CHUNK_SECONDS:.0f}s chunks.",
+                    flush=True,
+                )
+                return self._transcribe_truncated_audio(audio_data)
             print(f"[STT] Qwen3-ASR transcription error: {e}")
             return ""
 
@@ -163,6 +258,7 @@ class OpenAITranscriber:
         fallback_device="cpu",
         fallback_compute_type="int8",
         fallback_device_index=0,
+        fallback_beam_size=1,
         shared_api_key="",
     ):
         self.model = model
@@ -172,6 +268,7 @@ class OpenAITranscriber:
         self.fallback_device = fallback_device
         self.fallback_compute_type = fallback_compute_type
         self.fallback_device_index = fallback_device_index
+        self.fallback_beam_size = int(fallback_beam_size)
         self._fallback = None
         self._fallback_lock = threading.Lock()
         self.last_usage: dict[str, int | float | str] = {}
@@ -183,6 +280,7 @@ class OpenAITranscriber:
             or getattr(transcriber, "device", None) != self.fallback_device
             or getattr(transcriber, "device_index", None) != self.fallback_device_index
             or getattr(transcriber, "compute_type", None) != self.fallback_compute_type
+            or getattr(transcriber, "beam_size", 1) != self.fallback_beam_size
         ):
             return False
         with self._fallback_lock:
@@ -201,6 +299,7 @@ class OpenAITranscriber:
                         device=self.fallback_device,
                         device_index=self.fallback_device_index,
                         compute_type=self.fallback_compute_type,
+                        beam_size=self.fallback_beam_size,
                     )
             return self._fallback.transcribe(audio_data)
         except Exception as e:
@@ -275,6 +374,7 @@ def create_transcriber(config, shared_api_key=""):
             fallback_device=getattr(config, "fallback_device", "cpu"),
             fallback_compute_type=getattr(config, "fallback_compute_type", "int8"),
             fallback_device_index=getattr(config, "device_index", 0),
+            fallback_beam_size=getattr(config, "beam_size", 1),
             shared_api_key=shared_api_key if provider in ("cloud", "openrouter", "custom") else "",
         )
     model_name = getattr(config, "model_size", "distil-large-v3").lower()
@@ -290,5 +390,6 @@ def create_transcriber(config, shared_api_key=""):
             model_size=config.model_size,
             device=config.device,
             device_index=config.device_index,
-            compute_type=config.compute_type
+            compute_type=config.compute_type,
+            beam_size=getattr(config, "beam_size", 1),
         )

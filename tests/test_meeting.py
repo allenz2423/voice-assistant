@@ -70,6 +70,23 @@ def test_meeting_vad_segments_speech_while_audio_is_still_recorded(tmp_path):
     assert len(processed) == 1
 
 
+def _activate(session, active):
+    """Mock side effect mirroring the real start/stop lifecycle state change."""
+    async def apply(*_args, **_kwargs):
+        session.active = active
+    return apply
+
+
+def _faithful_stop(daemon):
+    """Mirror AdamDaemon._stop_meeting: speak "already off" or deactivate."""
+    async def stop(_reason="voice command"):
+        if not daemon.meeting_session.active:
+            await daemon.tts.speak_async("Meeting mode is already off.")
+            return
+        daemon.meeting_session.active = False
+    return stop
+
+
 def test_meeting_stop_releases_transcriber_when_vad_initialization_fails(tmp_path):
     class BrokenVAD:
         def __init__(self, sample_rate=16000):
@@ -82,11 +99,15 @@ def test_meeting_stop_releases_transcriber_when_vad_initialization_fails(tmp_pat
         vad_factory=BrokenVAD,
     )
     meeting.start()
+    segment_thread = meeting._segment_thread
     meeting.enqueue_audio(np.ones(512, dtype=np.float32))
     meeting.stop("test")
 
-    assert meeting._segment_thread is not None
-    assert not meeting._segment_thread.is_alive()
+    # stop() joins and then clears its worker references; the transcription
+    # worker must have exited rather than leaking after the VAD failure.
+    assert segment_thread is not None
+    assert not segment_thread.is_alive()
+    assert meeting._segment_thread is None
 
 
 def test_meeting_command_phrases():
@@ -163,7 +184,8 @@ def test_pretrained_wake_text_dispatches_meeting_and_falls_back_to_brain():
         daemon = AdamDaemon.__new__(AdamDaemon)
         daemon.meeting_session = SimpleNamespace(active=False)
         daemon._start_meeting = AsyncMock()
-        daemon._stop_meeting = AsyncMock()
+        daemon._stop_meeting = AsyncMock(side_effect=_faithful_stop(daemon))
+        daemon.tts = SimpleNamespace(speak_async=AsyncMock())
         daemon.arbiter = Arbiter()
         daemon.stream = Stream()
         daemon.memory_manager = SimpleNamespace(
@@ -190,14 +212,14 @@ def test_pretrained_wake_text_dispatches_meeting_and_falls_back_to_brain():
         assert daemon.stream.flush_calls == 2
         assert daemon.stream.quench_durations == [0.4, 0.4]
 
+        # A failed start is reported aloud instead of crashing the wake path,
+        # and audio/state cleanup still runs.
         daemon._start_meeting = AsyncMock(side_effect=RuntimeError("recording setup failed"))
         daemon.arbiter.current_state = "USER_SPEAKING"
-        try:
-            await daemon._execute_pretrained_wake_command("meeting mode on")
-        except RuntimeError as exc:
-            assert str(exc) == "recording setup failed"
-        else:
-            raise AssertionError("meeting start error should propagate")
+        daemon.tts = SimpleNamespace(speak_async=AsyncMock())
+        await daemon._execute_pretrained_wake_command("meeting mode on")
+        daemon.tts.speak_async.assert_awaited_once_with("Meeting mode failed to start.")
+        daemon._execute_turn.assert_not_awaited()
         assert daemon.arbiter.current_state == "IDLE_LISTENING"
         assert daemon.stream.flush_calls == 3
         assert daemon.stream.quench_durations == [0.4, 0.4, 0.4]
@@ -209,10 +231,16 @@ def test_pretrained_wake_text_dispatches_meeting_and_falls_back_to_brain():
         daemon.tts.speak_async.assert_awaited_once_with("Meeting mode is already off.")
         daemon._execute_turn.assert_not_awaited()
 
+        # Non-control phrasing falls back to the Brain with memory resolved once.
+        daemon._retrieve_memory_context = AsyncMock(
+            side_effect=lambda command: daemon.memory_manager.retrieve_context(command)
+        )
         await daemon._execute_pretrained_wake_command("start meeting mode")
 
         daemon._execute_turn.assert_awaited_once_with(
-            "start meeting mode", memory_context="context for start meeting mode"
+            "start meeting mode",
+            memory_context="context for start meeting mode",
+            memory_context_resolved=True,
         )
 
     asyncio.run(scenario())
@@ -242,8 +270,8 @@ def test_execute_turn_dispatches_meeting_command_before_brain():
 
         daemon = AdamDaemon.__new__(AdamDaemon)
         daemon.meeting_session = SimpleNamespace(active=False)
-        daemon._start_meeting = AsyncMock()
-        daemon._stop_meeting = AsyncMock()
+        daemon._start_meeting = AsyncMock(side_effect=_activate(daemon.meeting_session, True))
+        daemon._stop_meeting = AsyncMock(side_effect=_faithful_stop(daemon))
         daemon.arbiter = Arbiter()
         daemon.stream = Stream()
         daemon.running = True
@@ -267,12 +295,17 @@ def test_execute_turn_dispatches_meeting_command_before_brain():
         assert speculative_cancellations == [True]
 
         daemon.tts = SimpleNamespace(speak_async=AsyncMock())
+        daemon.meeting_session.session_dir = None
+        response = await daemon._execute_turn("meeting mode off")
+        assert response == "Meeting mode is off."
+        daemon._stop_meeting.assert_awaited_once_with("voice command")
+
         response = await daemon._execute_turn("meeting mode off")
         assert response == "Meeting mode is already off."
         daemon.tts.speak_async.assert_awaited_once_with("Meeting mode is already off.")
         daemon.brain.process_user_utterance.assert_not_awaited()
-        assert daemon.stream.flush_calls == 2
-        assert speculative_cancellations == [True, True]
+        assert daemon.stream.flush_calls == 3
+        assert speculative_cancellations == [True, True, True]
 
     asyncio.run(scenario())
 
@@ -298,7 +331,7 @@ def test_interrupt_requeue_dispatches_meeting_command_before_brain():
 
         daemon = AdamDaemon.__new__(AdamDaemon)
         daemon.meeting_session = SimpleNamespace(active=False)
-        daemon._start_meeting = AsyncMock()
+        daemon._start_meeting = AsyncMock(side_effect=_activate(daemon.meeting_session, True))
         daemon._stop_meeting = AsyncMock()
         daemon.arbiter = Arbiter()
         daemon.stream = Stream()
@@ -365,8 +398,8 @@ def test_meeting_mode_tool_handler_uses_daemon_lifecycle():
     async def scenario():
         daemon = AdamDaemon.__new__(AdamDaemon)
         daemon.meeting_session = SimpleNamespace(active=False, session_dir=None)
-        daemon._start_meeting = AsyncMock()
-        daemon._stop_meeting = AsyncMock()
+        daemon._start_meeting = AsyncMock(side_effect=_activate(daemon.meeting_session, True))
+        daemon._stop_meeting = AsyncMock(side_effect=_faithful_stop(daemon))
         daemon.tts = SimpleNamespace(speak_async=AsyncMock())
 
         result = await daemon._execute_meeting_mode_tool("start")

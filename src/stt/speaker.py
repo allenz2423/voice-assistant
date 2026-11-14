@@ -116,6 +116,11 @@ class SpeakerVerifier:
             )
         return self.classifier
 
+    def warmup(self) -> None:
+        """Load the speaker encoder before the first user utterance."""
+        if self.enrolled:
+            self._get_classifier()
+
     def embedding(self, audio: np.ndarray) -> np.ndarray:
         audio = np.asarray(audio, dtype=np.float32).reshape(-1)
         if len(audio) < int(MIN_VERIFY_SECONDS * SAMPLE_RATE):

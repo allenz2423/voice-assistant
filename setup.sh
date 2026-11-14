@@ -58,7 +58,7 @@ Options:
   -y, --yes                    Noninteractive bootstrap; no service start
       --dry-run                Print the plan without running commands or writing files
       --skip-sys-pkgs           Do not call a system package manager
-      --skip-python-deps        Use an already prepared .venv; do not run uv sync
+      --skip-python-deps        Use already prepared Adam and Linux MCP .venv environments
       --skip-models             Skip Kokoro and optional diarization/OmniParser weight downloads
       --skip-ollama             Skip the Ollama model pull prompt in the wizard
       --skip-speaker-verification
@@ -542,6 +542,14 @@ PY
 
     log_info "Synchronizing the Python environment."
     uv "${args[@]}"
+    # The Linux desktop MCP server is a separate project; sync it only when present.
+    local linux_mcp_dir="${LINUX_MCP_DIR:-$HOME/linux-mcp-general-purpose}"
+    if [[ -f "$linux_mcp_dir/pyproject.toml" ]]; then
+        log_info "Synchronizing the Linux MCP server environment in $linux_mcp_dir."
+        uv sync --project "$linux_mcp_dir"
+    else
+        log_info "Linux MCP server not found at $linux_mcp_dir; skipping (set LINUX_MCP_DIR, then enable linux_mcp in config.yaml)."
+    fi
 }
 
 install_optional_feature_assets() {
@@ -758,6 +766,8 @@ print_dry_run() {
     for e in "${planned_extras[@]}"; do
         extras_str+=" --extra $e"
     done
+    local python_deps_desc="uv sync${extras_str} (+ Linux MCP server if installed)"
+    [[ "$SKIP_PYTHON" == true ]] && python_deps_desc="skipped (--skip-python-deps)"
     local pkg_desc="${PKG_MANAGER:-unknown} (required)"
     if [[ "$INSTALL_DESKTOP_TOOLS" == true ]]; then
         pkg_desc="${PKG_MANAGER:-unknown} (required + optional desktop)"
@@ -765,7 +775,7 @@ print_dry_run() {
     printf 'Dry run: no commands will be executed and no files will be changed.\n'
     printf 'Project: %s\nDistribution: %s (%s)\n' "$SCRIPT_DIR" "$DISTRO_NAME" "$DISTRO_ID"
     printf 'System packages: %s\n' "$([[ "$SKIP_SYS_PKGS" == true ]] && printf 'skipped' || printf '%s' "$pkg_desc")"
-    printf 'Python dependencies: %s\n' "$([[ "$SKIP_PYTHON" == true ]] && printf 'skipped' || printf 'uv sync%s' "$extras_str")"
+    printf 'Python dependencies: %s\n' "$python_deps_desc"
     printf 'Kokoro assets: %s\n' "$([[ "$SKIP_MODELS" == true ]] && printf 'skipped' || printf 'download if accepted/defaulted')"
     printf 'Config: initialize if absent; preserve existing values except explicit flags\n'
     local service_plan

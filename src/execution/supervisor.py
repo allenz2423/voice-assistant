@@ -3,6 +3,7 @@ import os
 import signal
 import glob
 from pathlib import Path
+from src.execution.background import spawn
 
 class HardenedJobSupervisor:
     """Spawns jobs in Bubblewrap sandboxes with full GPU access, path bindings, and bwrap parent death-signals."""
@@ -68,7 +69,7 @@ class HardenedJobSupervisor:
             "log_file": log_file
         }
 
-        asyncio.create_task(self._watch_job(job_id, proc, out_fp, arbiter))
+        spawn(self._watch_job(job_id, proc, out_fp, arbiter))
         return proc.pid
 
     async def kill_job(self, job_id: str):

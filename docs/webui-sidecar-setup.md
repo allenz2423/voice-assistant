@@ -78,39 +78,47 @@ The standalone sidecar serves the UI in disconnected mode (`DisconnectedBridge`)
 The dashboard follows the operating system's color preference, with dark and light themes, responsive layouts, accessible keyboard workflows, and real-time execution feedback.
 
 ### 1. Desktop Two-Panel Layout
-Above 880px, the dashboard displays a unified side-by-side workstation layout:
-- **Primary Panel (Left):** Conversation history log, active turn status indicator, prompt suggestion chips, and the expandable message composer.
-- **System Sidebar (Right):** Live tool execution telemetry, runtime configuration snapshot (mode, model routing, available tool count, loopback binding), and explicit callouts for currently unavailable runtime capabilities (long-running task checkpoints and remote approvals).
+Above 920px, the dashboard displays a unified side-by-side workstation layout:
+- **Primary Panel (Left):** Conversation history log with complete multiline markdown rendering, prominent Active Run Banner, quick actions bar, and the task composer with explicit Start and Stop controls.
+- **System Sidebar (Right):** Meeting mode controls with live recording status, real-time live tool execution stream, runtime telemetry snapshot (mode, model routing, available tool count, TTS mode, loopback binding), and safety/architecture boundaries.
 
 ### 2. Mobile Responsive Layout & Tabs
-At 880px and below, the dashboard switches to a single-column layout with an accessible top tab bar:
-- **Conversation Tab:** Full-width view of conversation history, quick prompts, turn status, and pinned message composer.
-- **System & Tools Tab:** Full-width view of live tool activity, runtime telemetry, and runtime limitation cards.
+At 920px and below, the dashboard switches to a single-column layout with an accessible top tab bar:
+- **Conversation & Runs Tab:** Full-width view of conversation history, Active Run Banner, quick prompts, and pinned task composer.
+- **System & Controls Tab:** Full-width view of meeting mode controls, live tool activity, and runtime telemetry.
 - **Accessible Tab Semantics:** Built with WAI-ARIA `role="tablist"`, `role="tab"`, and `role="tabpanel"` semantics. Supports keyboard navigation with `ArrowLeft`, `ArrowRight`, `Home`, and `End` keys to switch tabs with automatic focus management. Resizing between mobile and desktop automatically synchronizes panel visibility.
 
-### 3. Message Composer & Keyboard Controls
-- **Send Message:** Press **`Enter`** (without Shift) or activate the **Send** button to submit the message to Adam's daemon turn executor.
-- **Newline Entry:** Press **`Shift + Enter`** to insert a line break into the message textarea without submitting.
-- **Auto-Expanding Textarea:** The composer automatically grows to fit multi-line inputs up to 140px high before scrolling.
-- **Quick Prompts:** Interactive prompt chips allow one-click submission of common queries (e.g., system status, time, active desktop windows).
-- **Meeting Controls:** Start and Stop buttons, also available as prompt chips, submit the explicit `meeting mode on` and `meeting mode off` commands.
-- **Message Actions:** Copy buttons copy individual assistant replies. Clear Chat removes messages from the displayed view only; it does not delete the daemon's conversation history. When you scroll away from the latest messages, a button returns the view to the bottom.
-- **In-Flight Disconnect Handling:** If disconnected when submitting a turn, the message is safely queued in the client while attempting automatic reconnection before reporting failure.
+### 3. Active Run Banner & Explicit Start / Stop Controls
+- **Explicit Start Control:** Press **`Enter`** (without Shift) or click **Start Run** (`#sendBtn`) to initiate a daemon turn. The UI immediately displays the unique run ID (e.g. `run-a1b2c3`), transitions to `starting` then `working`, and starts the elapsed stopwatch timer.
+- **Explicit Stop Control:** The **Stop Run** button (`#cancelChatBtn` in the banner and `#composerStopBtn` in the composer footer) targets only the active WebUI-owned task. It transmits `cancel_chat` with the active request ID.
+  - If accepted, the state transitions to `stopping`, then `cancelled` once halted, displaying any dispatched-action caveat.
+  - If rejected (e.g. because a voice confirmation owns the action), the UI truthfully reports that Stop cannot take ownership of a voice-owned confirmation.
+- **Task States & Elapsed Stopwatch:** The interface tracks 8 distinct task states: `ready`, `starting`, `working`, `waiting on confirmation`, `stopping`, `completed`, `cancelled`, and `failed`. An elapsed stopwatch ticks every second during execution and freezes at final duration upon completion.
+- **Complete Response Rendering:** All assistant responses render every line and paragraph in full without truncation, collapse, or line-clamping. Tool call badges are cleanly attached beneath assistant messages.
+- **Multi-Client History Synchronization:** When multiple WebUI clients are open, completion triggers a data-free `history_changed` notification. Observers load canonical authenticated history from `/api/history` with zero duplicate messages.
 
-### 4. Authentication Dialog
+### 4. Message Composer & Keyboard Controls
+- **Start Run:** Press **`Enter`** (without Shift) or click **Start Run** to submit.
+- **Newline Entry:** Press **`Shift + Enter`** to insert a line break into the message textarea without submitting.
+- **Auto-Expanding Textarea:** The composer automatically grows to fit multi-line inputs up to 160px high before scrolling.
+- **Quick Prompts:** Interactive prompt chips allow one-click submission of common queries (e.g., system status, time, active desktop windows).
+- **Meeting Controls:** Start and Stop buttons submit explicit `meeting mode on` and `meeting mode off` commands with real-time UI state feedback.
+- **Message Actions:** Copy buttons copy individual assistant replies or code blocks with visual feedback. Clear Chat removes messages from the displayed view only without deleting server history. When you scroll away from the latest messages, a floating button returns the view to the bottom.
+- **In-Flight Disconnect Handling:** If disconnected when submitting a turn, the message is safely queued in the client while attempting automatic reconnection before reporting failure. Drafts are preserved across transient disconnects.
+
+### 5. Authentication Dialog
 - **Modal Trigger:** The header `Auth` badge serves as an accessible button indicating the current state (`Auth: Active`, `Auth: Required`, or `Auth: Off (Loopback)`). Activating it via click or keyboard opens the configuration dialog.
 - **Keyboard Focus Trap:** While the modal is open, keyboard focus is trapped within the dialog's interactive elements (`Tab` and `Shift + Tab` cycle focus without leaking to background elements).
 - **Escape Dismissal:** Pressing **`Escape`** closes the dialog and restores focus to the trigger button.
 - **Token Storage:** Tokens are stored locally in the browser's `localStorage`. The frontend exchanges the Bearer token via loopback HTTP `POST /api/auth/session` to set a one-hour, HttpOnly, Strict-SameSite cookie scoped to `/api/ws`.
 
-### 5. Live Status Badges & Tool Feed
-- **Header Status Cluster:** Live indicator badges show connection health (`Connected (Daemon)`, `Connected (Loopback)`, or `Disconnected`), runtime state (`IDLE`, `PROCESSING_REACT`, `AWAITING_CONFIRMATION`, `ASSISTANT_SPEAKING`), authentication state, voice priority, and loopback binding.
-- **Activity Status Bar:** Displays animated spinner and contextual descriptions during turns, including model rate-limit backoff retries (`429`), tool recovery attempts, and model completion recoveries.
-- **Live Tool Stream:** Displays tool calls in real time as they start and complete. Each entry reports tool name, active execution status, outcome (`Returned`, `Failed`, `Rejected`, `Timed out`, `Cancelled`, `Partial`, or `Unconfirmed`), and execution duration in milliseconds.
+### 6. Live Status Badges & Tool Feed
+- **Header Status Cluster:** Live indicator badges show connection health (`Connected (Daemon)`, `Connected (Loopback)`, or `Disconnected`), runtime state (`IDLE`, `PROCESSING_REACT`, `AWAITING_CONFIRMATION`, `ASSISTANT_SPEAKING`), model route, meeting mode, TTS mode (`Silent`), and loopback binding.
+- **Live Tool Stream:** Displays tool calls in real time as they start and complete. Each entry reports tool name, active execution status, outcome (`Returned`, `Failed`, `Rejected`, `Timed out`, `Cancelled`), and duration in milliseconds.
 
-### 6. Voice Confirmation Limit
+### 7. Voice Confirmation Safeguard
 - **Microphone Exclusivity:** The WebUI cannot approve actions or bypass confirmation requirements. When Adam plans a sensitive tool execution requiring user confirmation, the system transitions to `AWAITING_CONFIRMATION`.
-- **Turn Refusal:** While awaiting confirmation, the WebUI displays an urgent status warning and rejects incoming text turns with a `busy` status, directing the user to speak their confirmation through the microphone.
+- **Turn Refusal:** While awaiting confirmation, the WebUI displays an urgent status warning and rejects incoming text turns with a `busy` status, directing the user to speak their confirmation through the microphone. Stop cannot cancel a voice-owned confirmation.
 
 ---
 

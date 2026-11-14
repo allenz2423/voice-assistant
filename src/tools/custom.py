@@ -12,6 +12,7 @@ import yaml
 
 from src.llm.tools import CanonicalTool
 from src.tools.desktop import ensure_gui_environment
+from src.execution.background import spawn
 
 def tool(
     name: Optional[str] = None,
@@ -329,19 +330,24 @@ class CustomToolManager:
         args: dict[str, Any],
         arbiter: Any = None,
         tts: Any = None,
-        confirmation: Any = None
+        confirmation: Any = None,
+        confirmed: bool = False,
     ) -> str:
-        """Executes a custom tool (YAML sequence or Python function)."""
+        """Executes a custom tool (YAML sequence or Python function).
+
+        Tools marked ``confirm`` run only with ``confirmed=True``: the caller
+        (AdamBrain) asks the user by voice first and the daemon resumes the
+        exact call on "yes". Unconfirmed calls are refused, never run.
+        """
         tool = self.tools.get(name)
         if not tool:
             return f"Custom tool '{name}' not found."
 
-        # 1. Voice Confirmation check if confirm=True
-        if tool.confirm and confirmation:
-            prompt = f"Are you sure you want to run {tool.name.replace('_', ' ')}?"
-            confirmed = await confirmation.request_confirmation(prompt)
-            if not confirmed:
-                return f"Action '{name}' was cancelled by user."
+        # 1. Tools marked confirm=True never run without an explicit approval.
+        if tool.confirm and not confirmed:
+            return (
+                f"Action '{name}' requires the user's confirmation and was not run."
+            )
 
         # 2. Python Function Execution Path
         if isinstance(tool, CustomPythonToolDefinition):
@@ -372,7 +378,7 @@ class CustomToolManager:
             if tts:
                 await tts.speak_async(initial_msg)
 
-            asyncio.create_task(
+            spawn(
                 self._run_python_background(
                     tool=tool,
                     args=args,
@@ -472,7 +478,7 @@ class CustomToolManager:
             if tts:
                 await tts.speak_async(initial_msg)
 
-            asyncio.create_task(
+            spawn(
                 self._run_sequence_background(
                     tool=tool,
                     steps=steps,

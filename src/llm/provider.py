@@ -8,6 +8,8 @@ import base64
 import math
 import time
 import uuid
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 import ollama
 from src.llm.tools import ADAM_TOOLS, CanonicalTool
@@ -216,6 +218,15 @@ class UniversalLLMClient:
         else:
             return await self._chat_ollama(messages, tools, max_tokens, think)
 
+    async def chat_without_reasoning(
+        self,
+        messages: list[dict],
+        tools: list[CanonicalTool] = ADAM_TOOLS,
+        max_tokens: int | None = None,
+    ) -> dict:
+        """Retry a response without the configured reasoning mode."""
+        return await self.chat(messages, tools=tools, max_tokens=max_tokens, think=False)
+
     async def _chat_with_retries(self, request, *args) -> dict:
         """Retry transient failures at most three times without replaying tools."""
         response = {}
@@ -240,7 +251,16 @@ class UniversalLLMClient:
                 if not math.isfinite(delay) or delay < 0:
                     raise ValueError
             except (TypeError, ValueError):
-                delay = 0.5 * (2 ** attempt)
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=timezone.utc)
+                    delay = max(
+                        0.0,
+                        (retry_at.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds(),
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    delay = 0.5 * (2 ** attempt)
             delay = min(delay, 8.0)
             print(
                 f"[LLM] Provider request failed transiently ({retry_status}); "
@@ -401,7 +421,12 @@ class UniversalLLMClient:
                     provider_preferences["only"] = self.provider_only
                 provider_preferences["allow_fallbacks"] = self.allow_provider_fallbacks
             effective_think = self.think if think is None else think
-            if self.disable_reasoning_for_tool_free and not openai_tools:
+            if think is False:
+                # An explicit recovery override must beat model defaults and
+                # tool-free effort settings so a reasoning-only response can
+                # produce a user-facing answer or tool call on retry.
+                payload["reasoning"] = {"enabled": False}
+            elif self.disable_reasoning_for_tool_free and not openai_tools:
                 # A tool-free response should not spend its budget on hidden
                 # reasoning when this opt-in is enabled. Keep tool calls on
                 # the configured reasoning path.

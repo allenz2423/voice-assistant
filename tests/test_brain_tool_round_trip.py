@@ -120,13 +120,11 @@ async def test_current_request_is_active_task_and_prior_dialogue_is_context_only
 
 
 @pytest.mark.asyncio
-async def test_empty_model_turn_gets_three_recoveries_without_dispatching_actions():
+async def test_empty_model_turn_gets_one_recovery_without_dispatching_actions():
     from src.llm.brain import AdamBrain
 
     brain = AdamBrain(_config(), None, None, None, _DummyTTS())
     brain.llm_client = _DummyClient("local", [
-        {"content": "", "tool_calls": []},
-        {"content": "", "tool_calls": []},
         {"content": "", "tool_calls": []},
         {"content": "", "tool_calls": []},
     ])
@@ -136,9 +134,30 @@ async def test_empty_model_turn_gets_three_recoveries_without_dispatching_action
     with patch("src.llm.brain.get_open_windows_prompt_context", return_value="Desktop"):
         await brain.process_user_utterance("Open Spotify")
 
-    assert brain.llm_client.requests.__len__() == 4
+    assert brain.llm_client.requests.__len__() == 2
     assert executed == []
-    assert "three recovery attempts" in brain.tts.spoken[0]
+    assert "one recovery attempt" in brain.tts.spoken[0]
+
+
+@pytest.mark.asyncio
+async def test_empty_model_recovery_disables_reasoning_when_client_supports_it():
+    from src.llm.brain import AdamBrain
+
+    class ReasoningFallbackClient(_DummyClient):
+        async def chat_without_reasoning(self, messages, tools=None, max_tokens=None):
+            return await self.chat(messages, tools=tools, max_tokens=max_tokens, think=False)
+
+    brain = AdamBrain(_config(), None, None, None, _DummyTTS())
+    brain.llm_client = ReasoningFallbackClient("custom", [
+        {"content": "", "tool_calls": []},
+        {"content": "I can't change the volume from this session.", "tool_calls": []},
+    ])
+
+    with patch("src.llm.brain.get_open_windows_prompt_context", return_value="Desktop"):
+        await brain.process_user_utterance("Turn the volume up")
+
+    assert brain.llm_client.request_think == [None, False]
+    assert brain.tts.spoken == ["I can't change the volume from this session."]
 
 
 @pytest.mark.asyncio
@@ -307,7 +326,24 @@ async def test_partial_desktop_sequence_recovery_uses_fresh_next_action_and_repe
     assert "fresh desktop observation" in recovery
     assert "omit them" in recovery
     assert "only the next action grounded" in recovery
-    assert "same desktop action left the screen unchanged" in brain.tts.spoken[-1].lower()
+    # The breaker hands the model a no-tools synthesis turn (its tool output
+    # carries the stop reason); the spoken answer keeps the model's summary and
+    # always tells the user that Adam stopped acting.
+    assert any(
+        "same desktop action left the screen unchanged" in str(message.get("content", "")).lower()
+        for message in brain.messages
+    )
+    spoken = brain.tts.spoken[-1]
+    assert spoken.startswith("The sequence is still blocked.")
+    assert "stopped further desktop input" in spoken
+
+
+def test_no_progress_note_is_not_duplicated_when_model_already_says_it_stopped():
+    from src.llm.brain import _NO_PROGRESS_STOP_MENTION
+
+    assert _NO_PROGRESS_STOP_MENTION.search("I stopped because the screen stayed unchanged.")
+    assert _NO_PROGRESS_STOP_MENTION.search("The click didn't change anything.")
+    assert not _NO_PROGRESS_STOP_MENTION.search("The sequence is still blocked.")
 
 
 @pytest.mark.asyncio
@@ -570,10 +606,42 @@ async def test_long_wait_speaks_progress_but_short_wait_does_not(monkeypatch):
     assert quick == "quick"
     assert brain.tts.spoken == []
 
-    slow = await brain._await_with_progress(asyncio.sleep(0.02, result="done"))
+    # Drive the wait by heartbeat count instead of wall-clock timing.
+    release = asyncio.Event()
+    heartbeats = 0
+    real_wait = asyncio.wait
+
+    async def counting_wait(tasks, timeout=None):
+        nonlocal heartbeats
+        done, pending = await real_wait(tasks, timeout=0)
+        if done:
+            return done, pending
+        heartbeats += 1
+        if heartbeats == 3:
+            release.set()
+            await asyncio.sleep(0)
+            return await real_wait(tasks, timeout=1)
+        return set(), set(tasks)
+
+    async def slow_step():
+        await release.wait()
+        return "done"
+
+    monkeypatch.setattr(brain_module.asyncio, "wait", counting_wait)
+    slow = await brain._await_with_progress(slow_step())
     assert slow == "done"
+    # Two heartbeats elapsed: the first speaks, the second stays quiet (backoff).
     assert brain.tts.spoken == ["I’m still working through your request."]
     assert brain.tts.speech_roles == ["progress"]
+
+
+def test_spoken_progress_cues_back_off_on_long_waits():
+    from src.llm.brain import _progress_cue_due
+
+    due = [beat for beat in range(1, 40) if _progress_cue_due(beat)]
+    # 10 s heartbeats: speak at 10 s, 30 s, 70 s, then at most every 80 s.
+    assert due == [1, 3, 7, 15, 23, 31, 39]
+    assert not _progress_cue_due(0)
 
 
 @pytest.mark.asyncio

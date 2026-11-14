@@ -361,6 +361,7 @@ class AudioStreamManager:
         speech_started = False
         speech_start_emitted = False
         endpoint_reason = "max_duration"
+        configured_silence = float(silence_duration)
         silence_start = None
         start_time = time.time()
         last_partial_time = start_time
@@ -417,11 +418,14 @@ class AudioStreamManager:
                             partial_arr = np.concatenate(frames)
                             new_silence = on_partial_audio(partial_arr)
                             if new_silence is not None and isinstance(new_silence, (int, float)):
-                                silence_duration = float(new_silence)
+                                silence_duration = max(silence_duration, configured_silence, float(new_silence))
                                 emit_event(
                                     "audio.endpoint_candidate_applied", span_id=callback_span,
                                     component="endpoint", status="ok",
-                                    attributes={"target_silence_s": silence_duration},
+                                    attributes={
+                                        "target_silence_s": silence_duration,
+                                        "configured_silence_s": configured_silence,
+                                    },
                                 )
                             emit_event(
                                 "audio.partial_callback_completed", span_id=callback_span,

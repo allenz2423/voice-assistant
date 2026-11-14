@@ -1,4 +1,5 @@
 import os
+import threading
 import json
 import re
 import select
@@ -61,7 +62,20 @@ def _hyprland_dispatch(
             command.append(legacy_args)
     return subprocess.run(command, capture_output=True, text=True, timeout=3, env=env)
 
+_GUI_ENVIRONMENT_LOCK = threading.Lock()
+
+
 def ensure_gui_environment():
+    """Discover GUI session variables; serialized because it may write os.environ.
+
+    Desktop helpers now run in worker threads, and concurrent setenv/getenv
+    across threads is unsafe in libc, so only one thread probes and writes.
+    """
+    with _GUI_ENVIRONMENT_LOCK:
+        _ensure_gui_environment_unlocked()
+
+
+def _ensure_gui_environment_unlocked():
     """Dynamically acquires GUI display variables (WAYLAND_DISPLAY, DISPLAY, HYPRLAND_INSTANCE_SIGNATURE,
     SWAYSOCK, I3SOCK, NIRI_SOCKET, KDE_SESSION_VERSION) from systemd user environment or active compositor
     sockets if running inside a headless/systemd daemon."""
@@ -2324,10 +2338,12 @@ def _active_window_metadata(
 
 
 def _hyprland_monitor_snapshot(
-    monitor_id: str, *, environ: dict[str, str] | None = None
+    monitor_id: Any, *, environ: dict[str, str] | None = None
 ) -> tuple[str, str, int, int, int, int, float]:
     """Return identity, logical origin, pixel dimensions, and scale for one output."""
-    monitor_id = str(monitor_id or "").strip()
+    if monitor_id is None:
+        raise RuntimeError("Hyprland did not report the focused monitor identity.")
+    monitor_id = str(monitor_id).strip()
     if not monitor_id:
         raise RuntimeError("Hyprland did not report the focused monitor identity.")
     env = os.environ if environ is None else environ
@@ -2336,7 +2352,7 @@ def _hyprland_monitor_snapshot(
         timeout=2, check=True, env=env,
     )
     monitors = json.loads(result.stdout or "[]")
-    monitor = next((item for item in monitors if str(item.get("id")) == monitor_id), None)
+    monitor = next((item for item in monitors if str(item.get("id")) == monitor_id or str(item.get("name")) == monitor_id), None)
     if not monitor:
         raise RuntimeError("Hyprland did not report metadata for the focused monitor.")
     scale = float(monitor.get("scale", 1.0) or 1.0)
@@ -2815,30 +2831,30 @@ def launch_application(app_name: str, args: Optional[str] = "") -> str:
                 lua_expression=f"hl.dsp.exec_cmd({_lua_string(exec_cmd)})",
             )
             if res.returncode == 0:
-                return f"Launched {display_name} via Hyprland."
+                return f"Dispatched launch for {display_name} via Hyprland."
         # 2. Sway
         if os.environ.get("WAYLAND_DISPLAY") and shutil.which("swaymsg"):
             res = subprocess.run(["swaymsg", "exec", exec_cmd], capture_output=True, text=True)
             if res.returncode == 0:
-                return f"Launched {display_name} via Sway."
+                return f"Dispatched launch for {display_name} via Sway."
         # 3. i3
         if os.environ.get("DISPLAY") and shutil.which("i3-msg"):
             res = subprocess.run(["i3-msg", "exec", exec_cmd], capture_output=True, text=True)
             if res.returncode == 0:
-                return f"Launched {display_name} via i3."
+                return f"Dispatched launch for {display_name} via i3."
         # 4. Freedesktop gtk-launch (only if no custom args provided)
         if selected and not args and shutil.which("gtk-launch") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             res = subprocess.run(["gtk-launch", selected["desktop_id"]], capture_output=True, text=True, env=os.environ)
             if res.returncode == 0:
-                return f"Launched {display_name} via gtk-launch."
+                return f"Dispatched launch for {display_name} via gtk-launch."
         # 5. Freedesktop gio launch (only if no custom args provided)
         if selected and not args and shutil.which("gio") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             res = subprocess.run(["gio", "launch", selected["desktop_path"]], capture_output=True, text=True, env=os.environ)
             if res.returncode == 0:
-                return f"Launched {display_name} via gio."
+                return f"Dispatched launch for {display_name} via gio."
 
         subprocess.Popen(shlex.split(exec_cmd), start_new_session=True, env=os.environ)
-        return f"Launched {display_name}."
+        return f"Dispatched launch for {display_name}."
     except Exception as e:
         return f"Failed to launch {display_name}: {e}"
 

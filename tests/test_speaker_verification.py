@@ -42,6 +42,24 @@ def test_short_audio_fails_closed(tmp_path):
     assert verifier.verify(np.ones(1000, dtype=np.float32)) == (False, -1.0)
 
 
+def test_speaker_warmup_loads_encoder_only_when_enrolled(tmp_path):
+    verifier = SpeakerVerifier(
+        profile_path=tmp_path / "speaker-profile.npz",
+        classifier=FakeEncoder(),
+    )
+    verifier.warmup()
+    verifier.enroll([np.ones(16000, dtype=np.float32), np.ones(16000, dtype=np.float32)])
+
+    loads = []
+    get_classifier = verifier._get_classifier
+    def counted_load():
+        loads.append("loaded")
+        return get_classifier()
+    verifier._get_classifier = counted_load
+    verifier.warmup()
+    assert loads == ["loaded"]
+
+
 def test_daemon_speaker_gate_blocks_nonmatching_audio_without_profile_setup():
     from src.main import AdamDaemon
 
@@ -55,6 +73,33 @@ def test_daemon_speaker_gate_blocks_nonmatching_audio_without_profile_setup():
     assert asyncio.run(
         daemon._speaker_allowed(np.ones(16000, dtype=np.float32), include_score=True)
     ) == (False, 0.1)
+
+
+def test_speaker_rejection_reuses_transcript_already_decoded_for_idea_routing():
+    from src.main import AdamDaemon
+
+    class RejectingVerifier:
+        def verify(self, _audio):
+            return False, 0.1
+
+    daemon = AdamDaemon.__new__(AdamDaemon)
+    daemon.speaker_verifier = RejectingVerifier()
+    daemon._active_heard_capture_id = "capture-1"
+    logged = []
+    daemon._log_heard_transcript = lambda *args: logged.append(args)
+
+    def unexpected_decode(_audio):
+        raise AssertionError("speaker rejection repeated an existing ASR decode")
+
+    daemon._transcribe_wake_candidate = unexpected_decode
+
+    allowed = asyncio.run(daemon._speaker_allowed(
+        np.ones(16000, dtype=np.float32),
+        transcript_for_log="already decoded words",
+    ))
+
+    assert allowed is False
+    assert logged == [("capture-1", "already decoded words", "speaker-rejected")]
 
 
 def test_daemon_wake_prefilter_keeps_similarity_for_overlap_fallback():

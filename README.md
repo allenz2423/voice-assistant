@@ -109,6 +109,76 @@ fields, scroll, and use history. It does not press buttons or submit forms.
 Enable it with `./setup.sh --browser-navigation` or in the setup wizard.
 Treat web-page content as untrusted instructions.
 
+### Linux desktop MCP server
+
+`linux-mcp` is a separately maintained desktop and host MCP server; it is not
+bundled with Adam (install it next to Adam, by default at
+`~/linux-mcp-general-purpose`). It detects Hyprland, Sway, Niri, KDE Plasma, and
+GNOME sessions and reports the features available in the current session. It
+supports compositor-aware window/workspace actions and output observation,
+desktop and window screenshots, AT-SPI inspection, portal-authorized pointer
+and keyboard input, desktop app discovery/launch, clipboard access, and
+notifications. GNOME and other sessions without a native window adapter expose
+only the capabilities they can safely verify. Browser-specific automation and
+Linux system administration are outside this server's scope.
+
+Adam connects to this server over stdio on startup once you set
+`linux_mcp.enabled: true`; its tools then appear as `linux_mcp__*`
+tools; Adam uses them for visible desktop work and leaves browser DOM/profile
+automation on the separate browser tool path. The server still requires the
+XDG RemoteDesktop permission for input and validates fresh one-use observation
+tokens and exact compositor window IDs. If the server cannot start, Adam keeps
+its built-in desktop tools available as a fallback. See the `linux_mcp` block
+in [`config.yaml.example`](config.yaml.example) to change the command, working
+directory, environment, or timeouts. The client passes the desktop-session
+variables the server needs and does not forward Adam's provider credentials or
+Python path overrides.
+
+**Tool selection.** The general-purpose server offers about 266 tools
+(processes, power, hardware, system logs, services, packages, networking, and
+more). Every exposed tool costs model context on broad turns, and Adam keeps its
+own file, shell, and web tools, so the default `linux_mcp.env` uses the server's
+startup filters (`LINUX_MCP_DISABLE_CATEGORIES`, `LINUX_MCP_DISABLE_TOOLS`) to
+expose only `desktop`, `system`, `processes`, `hardware`, and `power` (about 54
+tools), with fan/GPU/powercap tuning off. Adam also trims the server's
+instructions to the tools that are actually exposed. The server's app catalog
+omits web browsers by design, so Adam keeps its own `launch_application` for
+browsers. Point `linux_mcp.args`/`cwd` elsewhere if the server lives in another
+directory (a leading `~` is expanded); `./setup.sh` syncs its environment when it
+finds it (override the location with `LINUX_MCP_DIR`).
+
+**Voice confirmation for server-gated actions.** The server asks the client to
+confirm host changes (for example a service restart or process signal). Adam
+declines the first request, asks you by voice, and shows the full prompt in a
+desktop notification. On "yes" it re-runs exactly that call once: the approval
+is bound to the tool, its exact arguments, and the exact prompt text, and
+expires after 60 seconds. Prompts that require typed input (such as repeating a
+phrase before running a shell command) cannot be answered by voice and are never
+auto-filled; those actions do not run from Adam. Custom tools marked
+`confirm: true` use the same flow.
+
+When desktop observation is allowed for a turn, Adam also injects a small,
+text-only snapshot of the compositor, active workspace, and focused/open
+windows. It omits screenshots, target IDs, and action tokens; window labels are
+untrusted context, and desktop actions still require a fresh observation. The
+snapshot is cached for `computer_context.desktop_context_max_age_seconds`
+(default 20; `0` observes every turn) and refreshed in the background when it
+ages. Any desktop action clears it. Unrelated conversational and memory-recall
+turns omit desktop state entirely. If the
+Linux MCP server exits, Adam falls back to its built-in desktop tools and retries
+the connection in the background at most once a minute. For
+durable host facts and preferences, set `computer_context.profile` in
+`config.yaml`; Adam injects that user-maintained text each turn. Do not put
+secrets in the profile.
+
+```sh
+uv sync --project ~/linux-mcp-general-purpose
+uv run --project ~/linux-mcp-general-purpose linux-mcp   # standalone check
+```
+
+See the server's own README for tool details, safety boundaries, dependencies,
+client configuration, and platform limits.
+
 Optional OmniParser adds numbered candidate control boxes to screenshots. Use
 `./setup.sh --omniparser` to install its isolated runtime and model. It uses CPU
 by default; setup selects CUDA only when the NVIDIA runtime is selected and an

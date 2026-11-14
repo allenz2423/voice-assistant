@@ -925,15 +925,18 @@ def test_only_normalized_explicit_status_phrases_use_the_quickpath():
         assert not _can_direct_dispatch_system_status(prompt), prompt
 
 
-@pytest.mark.parametrize("prompt", [
-    "Why is my CPU usage so high?",
-    "My CPU usage is too high, ugh.",
-    "Why is my CPU working so hard?",
-    "My processor is pegged.",
-    "My RAM is filling up; what's doing that?",
-    "cpu usage eso",
+@pytest.mark.parametrize(("prompt", "expected_tools"), [
+    # Generic "why is it high" concerns get host-wide status only: process %CPU
+    # is a single-core lifetime average and cannot establish a cause.
+    ("Why is my CPU usage so high?", ["get_system_status"]),
+    ("My CPU usage is too high, ugh.", ["get_system_status"]),
+    ("Why is my CPU working so hard?", ["get_system_status"]),
+    ("My processor is pegged.", ["get_system_status"]),
+    ("cpu usage eso", ["get_system_status"]),
+    # Asking what is driving the resource explicitly requests the culprit.
+    ("My RAM is filling up; what's doing that?", ["get_system_status", "list_processes"]),
 ])
-def test_nonliteral_cpu_diagnostics_do_not_take_factual_status_fast_path(prompt):
+def test_nonliteral_cpu_diagnostics_do_not_take_factual_status_fast_path(prompt, expected_tools):
     tools = [
         SimpleNamespace(name="get_system_status"),
         SimpleNamespace(name="list_processes"),
@@ -942,9 +945,7 @@ def test_nonliteral_cpu_diagnostics_do_not_take_factual_status_fast_path(prompt)
 
     assert _is_dedicated_system_status_request(prompt)
     assert not _can_direct_dispatch_system_status(prompt)
-    assert [tool.name for tool in _filter_tools_for_system_status(tools, prompt)] == [
-        "get_system_status", "list_processes"
-    ]
+    assert [tool.name for tool in _filter_tools_for_system_status(tools, prompt)] == expected_tools
 
 
 @pytest.mark.parametrize(("prompt", "expected", "omitted"), [
@@ -969,9 +970,11 @@ def test_nonliteral_cpu_diagnostics_do_not_take_factual_status_fast_path(prompt)
         ("CPU", "Memory is", "Root storage", "temperature", "VRAM"),
     ),
     (
+        # Generic status is a CPU/memory/GPU-utilization overview; disk,
+        # temperatures, and VRAM stay available through specific requests.
         "System status?",
-        "CPU 19%; memory 42%; disk 78.3 GB free; GPU 0 12%.",
-        ("load average", "logical cores", "temperature", "VRAM"),
+        "CPU is 19%, memory is 42%, and GPU utilization is 12%.",
+        ("load average", "logical cores", "temperature", "VRAM", "Root storage"),
     ),
 ])
 @pytest.mark.asyncio
@@ -1156,7 +1159,7 @@ async def test_natural_cpu_question_uses_model_to_summarize_rich_status_result()
     "My processor is pegged.",
 ])
 @pytest.mark.asyncio
-async def test_causal_cpu_question_uses_process_evidence_then_model_explanation(prompt):
+async def test_causal_cpu_question_uses_host_status_only_and_does_not_invent_a_cause(prompt):
     class SilentTTS:
         engine = "silent"
         pending_barge_in_text = None
@@ -1171,14 +1174,7 @@ async def test_causal_cpu_question_uses_process_evidence_then_model_explanation(
                     "id": "status-1",
                     "function": {"name": "get_system_status", "arguments": {}},
                 }]},
-                {"content": "", "tool_calls": [{
-                    "id": "processes-1",
-                    "function": {
-                        "name": "list_processes",
-                        "arguments": {"sort_by": "cpu", "limit": 5},
-                    },
-                }]},
-                {"content": "The process sample points to python as a likely contributor, but it does not prove the cause of the full CPU reading.", "tool_calls": []},
+                {"content": "CPU was 20 percent over the status sample with load 0.3. This snapshot does not identify a cause.", "tool_calls": []},
             ]
             self.requested_tool_names = []
             self.system_prompts = []
@@ -1224,14 +1220,14 @@ async def test_causal_cpu_question_uses_process_evidence_then_model_explanation(
     with patch("src.llm.brain.get_open_windows_prompt_context", return_value=""):
         await brain.process_user_utterance(prompt)
 
-    assert [name for name, _args in called] == ["get_system_status", "list_processes"]
-    assert model.requested_tool_names[0] == ["get_system_status", "list_processes"]
-    assert "inspect the relevant top processes" in model.system_prompts[0]
-    assert "get_system_status" not in model.requested_tool_names[1]
-    assert "list_processes" in model.requested_tool_names[1]
-    assert len(model.requested_tool_names) == 3
-    assert "20 percent during this status sample" not in tts.last_text
-    assert "likely contributor" in tts.last_text
+    # Process %CPU is a single-core lifetime average, so a generic "why is it
+    # high" question gets host-wide status only and no speculative culprit.
+    assert [name for name, _args in called] == ["get_system_status"]
+    assert model.requested_tool_names[0] == ["get_system_status"]
+    assert "Do not call or report `list_processes` entries for generic high/spike questions" in model.system_prompts[0]
+    assert len(model.requested_tool_names) == 2
+    assert "This snapshot does not identify a cause." in tts.last_text
+    assert "likely" not in tts.last_text
 
 
 def test_status_turn_only_exposes_the_dedicated_read_only_tool():

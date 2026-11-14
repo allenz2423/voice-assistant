@@ -343,12 +343,21 @@ class DaemonBridge(RuntimeBridge):
             if isinstance(capture_state, bool):
                 meeting_session_active = capture_state
 
+        tts = getattr(brain, "tts", None) or getattr(self.daemon, "tts", None)
+        tts_engine = getattr(tts, "engine", "silent")
+        # Status is serialized to JSON for HTTP and WebSocket clients. Like the
+        # model names above, only report a plain string; daemons with a custom
+        # or proxied synthesizer must not turn /api/status into a 500.
+        if not isinstance(tts_engine, str):
+            tts_engine = None
+
         return {
             "connected": True,
             "mode": "daemon",
             "system_state": state,
             "meeting_session_active": meeting_session_active,
             "voice_default": True,
+            "tts_engine": tts_engine,
             "model": model_name,
             "tool_free_model": tool_free_model_name,
             "tools_count": tools_count,
@@ -850,6 +859,7 @@ class DisconnectedBridge(RuntimeBridge):
             "mode": "disconnected",
             "system_state": "DISCONNECTED",
             "voice_default": True,
+            "tts_engine": "silent",
             "model": "unavailable",
             "tools_count": 0,
             "active_tool": None,
