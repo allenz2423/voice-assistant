@@ -319,10 +319,13 @@ class CustomToolManager:
                     merged_args[p_name] = p_spec["default"]
         merged_args.update(args or {})
 
-        res = template
-        for key, value in merged_args.items():
-            res = res.replace(f"{{{key}}}", shlex.quote(str(value)))
-        return res
+        # Single pass: each placeholder is replaced exactly once, so a quoted
+        # value that itself looks like another placeholder is never re-expanded.
+        placeholders = {f"{{{key}}}": shlex.quote(str(value)) for key, value in merged_args.items()}
+        if not placeholders:
+            return template
+        pattern = re.compile("|".join(re.escape(placeholder) for placeholder in placeholders))
+        return pattern.sub(lambda match: placeholders[match.group(0)], template)
 
     async def execute(
         self,

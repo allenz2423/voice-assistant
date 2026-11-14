@@ -55,6 +55,24 @@ async def test_yaml_command_arguments_are_shell_quoted(tmp_path):
     assert result == payload
     assert not marker.exists()
 
+def test_interpolate_command_params_does_not_reexpand_values():
+    import shlex
+
+    mgr = CustomToolManager(config_path="nonexistent.yaml", custom_dirs=[])
+    tool_def = CustomToolDefinition(
+        name="reexpansion",
+        description="A placeholder inside one value must not expand through another",
+        command="echo {a} {b}",
+        parameters={"a": {"type": "string"}, "b": {"type": "string"}},
+    )
+    result = mgr.interpolate_command_params(
+        "echo {a} {b}",
+        {"a": "{b}", "b": "x; touch PWNED_TEST"},
+        tool_def,
+    )
+    assert result == "echo '{b}' 'x; touch PWNED_TEST'"
+    assert shlex.split(result) == ["echo", "{b}", "x; touch PWNED_TEST"]
+
 @pytest.mark.asyncio
 async def test_timeout_user_specified(tmp_path):
     # Test positive timeout triggering
