@@ -859,9 +859,11 @@ async def test_scratchpad_save_round_trip_uses_compact_tools_and_verified_readba
         )
         await brain.process_user_utterance(request)
 
+    # The compact desktop tool set also offers get_keybinds so shortcuts use
+    # the user's real modifier instead of an assumed Super key.
     assert model.requested_tool_names == [[
-        "computer_control", "list_windows", "focus_window",
-    ], ["computer_control", "list_windows", "focus_window"]]
+        "get_keybinds", "computer_control", "list_windows", "focus_window",
+    ], ["get_keybinds", "computer_control", "list_windows", "focus_window"]]
     assert len(calls) == 1
     assert calls[0][0] == "computer_control"
     assert calls[0][1]["actions"][1]["text"] == "Call the dentist Tuesday at 2 pm"

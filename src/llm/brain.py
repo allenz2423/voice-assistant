@@ -69,6 +69,7 @@ from src.tools.waynote import (
 from src.tools.financial import get_financial_quote
 from src.tools.math_calc import calculate_math
 from src.tools.filesystem import read_file, create_file, write_file
+from src.tools.keybinds import get_keybinds, main_modifier_hint
 from src.tools.dev_sys import (
     check_system_updates,
     manage_service,
@@ -970,7 +971,9 @@ def _is_dedicated_desktop_navigation_request(user_text: str) -> bool:
         r"\b(?:weather|forecast|calendar|reminder|timer|email|message|text\s+message|"
         r"files?|filesystem|download|upload|terminal|shell|bash|command|script|"
         r"web\s+search|internet|website|webpage|url|stock|quote|memory|note|skill|"
-        r"system\s+status|process(?:es)?|calculator|calculate|organize|sort)\b|"
+        r"system\s+status|process(?:es)?|calculator|calculate|organize|sort|"
+        r"key\s*binds?|keybind(?:ing)?s?|key\s+bindings?|shortcuts?|hotkeys?|"
+        r"config(?:uration)?s?|dotfiles?)\b|"
         # A filesystem path ("Read ~/notes.txt") is file work, not on-screen text.
         # The lookbehind keeps URL paths ("https://site/page") on the visible-UI path.
         r"(?<![\w:/.])(?:~/|\.{1,2}/|/(?:home|tmp|etc|var|usr|opt|mnt|media|srv)/)[^\s\"'<>]+",
@@ -1197,14 +1200,14 @@ def _filter_tools_for_dedicated_desktop_navigation(available_tools: list, user_t
         text,
         re.IGNORECASE,
     )
-    if terminal_read:
+    if terminal_read and not _KEYBIND_OR_CONFIG_REQUEST.search(text):
         allowed_names = {"read_terminal", "detect_terminal"}
         filtered = [tool for tool in available_tools if tool.name in allowed_names]
         if filtered:
             return filtered
     if _is_dedicated_desktop_navigation_request(text):
         allowed_names = {
-            "computer_control", "focus_window", "list_windows",
+            "computer_control", "focus_window", "list_windows", "get_keybinds",
         }
     else:
         # Keep a self-contained app task on app discovery/launch and visible
@@ -1223,6 +1226,7 @@ def _filter_tools_for_dedicated_desktop_navigation(available_tools: list, user_t
         allowed_names = {
             "launch_application", "list_applications", "computer_control",
             "capture_screenshot", "observe_desktop", "focus_window", "list_windows",
+            "get_keybinds",
         }
     allowed_names.update(
         LINUX_MCP_NAVIGATION_TOOLS
@@ -1436,6 +1440,13 @@ _STANDALONE_CLOSING_RE = re.compile(
 )
 
 
+_KEYBIND_OR_CONFIG_REQUEST = re.compile(
+    r"\b(?:key\s*binds?|keybind(?:ing)?s?|key\s+bindings?|shortcuts?|hotkeys?|"
+    r"mod(?:ifier)?\s+key|which\s+key|what\s+key|config(?:uration)?s?|dotfiles?)\b",
+    re.IGNORECASE,
+)
+
+
 def _can_answer_without_tools(user_text: str) -> bool:
     """Use a tool-free model turn only for clearly ordinary conversation."""
     text = str(user_text or "").strip()
@@ -1474,6 +1485,8 @@ def _can_answer_without_tools(user_text: str) -> bool:
         r"check\s+what\s+(?:you|i)\s+(?:wrote|saved)|send\s+(?:an?\s+)?(?:email|message)|"
         r"remember|recall|forget|schedule|remind|set\s+(?:a\s+)?(?:timer|reminder|alarm)|"
         r"calculate|compute|convert|play|pause|mute|unmute)\b|"
+        r"\b(?:key\s*binds?|keybind(?:ing)?s?|key\s+bindings?|shortcuts?|hotkeys?|mod(?:ifier)?\s+key|"
+        r"config(?:uration)?\s+files?|dotfiles?|which\s+key|what\s+key)\b|"
         r"\b(?:is|are|isn't|aren't)\s+(?:[\w.+-]+\s+){1,3}(?:running|open|installed|playing|muted|"
         r"responding|frozen|active)\b|"
         r"\b(?:weather|forecast|calendar|appointment|reminder|timer|alarm|latest|recent|currently|"
@@ -1917,6 +1930,7 @@ Tool Routing:
 - For a positive request to start or stop meeting recording that is not one of the exact direct voice controls, call `meeting_mode` with `action="start"` or `action="stop"`, including polite requests phrased as questions. A bare command saying “meeting mode” means start meeting mode. Do not call it for informational questions, hypotheticals, or instructions not to change the current state. The meeting tool owns the spoken confirmation; do not repeat the action or add a second confirmation.
 - Web: Always use `open_in_browser` for URLs and web searches; never manually type URLs into browser address bars via GUI. Use `fetch_webpage` to read specific page content.
 - Shell: Use for CLI tasks, system inspection, or direct script/app APIs. Never run shell `sleep` during GUI tasks (use `capture_screenshot` with delay instead).
+- Keybindings and configs: Never assume Super/Windows is the main modifier. Before using, suggesting, or describing a desktop shortcut, call `get_keybinds` (optionally with a query such as "terminal" or "workspace") and use exactly what it reports. The user's application and desktop configs live under ~/.config; read them with `read_file` when asked about a setting.
 - Desktop GUI: Use a direct tool or CLI when available. Use `drag` with ordered waypoints and then `drop` for an item drag, especially when tracing a maze or other multi-turn path. Always release with `drop`. Use `computer_control` with `modifier='window'` to move a window itself. Dispatching `launch_application` submits the launch command to the desktop environment, but does not verify that the application opened or became ready unless verified by a screenshot. Never claim an application is running or open if window readiness was not confirmed. If a launch request is unverified or its window fails to become ready within the timeout, do NOT attempt recovery by relaunching the app, running background shell commands (such as `setsid`, `disown`, or background execution), or searching for processes with `pgrep`/`ps`; report honestly that the launch command was dispatched but the application window did not appear.
 
 Window & Workspace Policy:
@@ -2778,6 +2792,16 @@ class AdamBrain:
             print(f"[Desktop] Ambient context unavailable ({type(exc).__name__}).", flush=True)
             return None
         state = str(state or "").strip()
+        if state and not state.startswith("Unavailable:"):
+            # Cached with the summary, so shortcuts use the real modifier.
+            try:
+                hint = await asyncio.wait_for(
+                    asyncio.to_thread(main_modifier_hint), timeout=DESKTOP_CONTEXT_FETCH_TIMEOUT_SECONDS
+                )
+            except Exception:
+                hint = ""
+            if hint:
+                state = f"{state}\n{hint}"
         if not state or state.startswith("Unavailable:"):
             return None
         self._desktop_context_cache = (time.monotonic(), state)
@@ -5038,6 +5062,9 @@ class AdamBrain:
                 tts=self.tts,
                 confirmation=self.confirmation
             )
+
+        elif name == "get_keybinds":
+            return await asyncio.to_thread(get_keybinds, str(args.get("query", "") or ""))
 
         elif name == "read_file":
             result = await asyncio.to_thread(

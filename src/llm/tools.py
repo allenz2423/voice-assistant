@@ -174,6 +174,21 @@ class CanonicalTool(BaseModel):
 # Define the standard Adam tools
 ADAM_TOOLS: list[CanonicalTool] = [
     CanonicalTool(
+        name="get_keybinds",
+        description=(
+            "Report the desktop's real main modifier key and keyboard shortcuts (Hyprland live bindings "
+            "plus its config, or sway/i3 config). Use before using or describing any desktop shortcut; "
+            "never assume Super. Optional query filters by key or action (e.g. 'terminal', 'workspace', 'ALT + Q')."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional key or action text to filter by."},
+            },
+            "required": [],
+        },
+    ),
+    CanonicalTool(
         name="read_file",
         description=(
             "Read a bounded UTF-8 text file by path. Useful for inspecting project files and for "

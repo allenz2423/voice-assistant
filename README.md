@@ -147,6 +147,15 @@ browsers. Point `linux_mcp.args`/`cwd` elsewhere if the server lives in another
 directory (a leading `~` is expanded); `./setup.sh` syncs its environment when it
 finds it (override the location with `LINUX_MCP_DIR`).
 
+**Keybindings and configs.** Adam never assumes Super is your main modifier.
+The `get_keybinds` tool reports your real modifier and shortcuts: on Hyprland it
+combines live `hyprctl binds` (the true modifiers) with `hyprland.lua` or
+`hyprland.conf` (what each bind does, including simple workspace loops); sway
+and i3 configs are parsed directly. Desktop turns also carry a one-line
+modifier hint (for example "the main modifier is ALT (Left Alt), not Super").
+Configs under `~/.config` can be read with `read_file`, and keybinding/config
+questions always reach these tools.
+
 **Voice confirmation for server-gated actions.** The server asks the client to
 confirm host changes (for example a service restart or process signal). Adam
 declines the first request, asks you by voice, and shows the full prompt in a

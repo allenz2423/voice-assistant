@@ -97,6 +97,12 @@ async def _offered_tools(utterance: str) -> tuple[list[str] | None, str]:
     ("Summarize /etc/hostname", BROAD),
     # Acting on a process needs action tools, not only telemetry.
     ("Kill the process using the most CPU.", BROAD),
+    # Keybinding and config questions must reach the tools, never guess.
+    ("What's my keybind to open a terminal?", BROAD),
+    ("What's my mod key?", BROAD),
+    ("Which key launches rofi?", BROAD),
+    ("Read my Hyprland config", BROAD),
+    ("What shortcut closes a window?", BROAD),
     # Telemetry questions get the dedicated tools only.
     ("How much RAM is free?", ["get_system_status"]),
     ("What's my CPU usage?", ["get_system_status"]),
@@ -134,3 +140,32 @@ async def test_process_kill_is_offered_an_action_tool():
 async def test_plain_conversation_carries_no_desktop_state(utterance):
     _offered, prompt = await _offered_tools(utterance)
     assert "[Current Desktop Context]" not in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("utterance", [
+    "What's my keybind to open a terminal?",
+    "Which key launches rofi?",
+    "Click the submit button",
+])
+async def test_keybind_lookup_is_available(utterance):
+    offered, _prompt = await _offered_tools(utterance)
+    assert "get_keybinds" in offered
+
+
+@pytest.mark.asyncio
+async def test_system_prompt_forbids_assuming_super():
+    from src.llm.brain import AdamBrain
+
+    assert "Never assume Super/Windows is the main modifier" in AdamBrain._build_system_prompt(
+        _prompt_brain()
+    )
+
+
+def _prompt_brain():
+    config = SimpleNamespace(llm=SimpleNamespace(
+        provider="custom", local_model="m", cloud_model="m",
+        ollama_host="http://127.0.0.1:11434", api_base="https://example.invalid/v1",
+        api_key="", temperature=0, num_ctx=8192, max_tool_rounds=4,
+    ))
+    return AdamBrain(config, None, None, None, _SilentTTS())

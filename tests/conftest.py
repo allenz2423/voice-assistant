@@ -30,3 +30,13 @@ def _linux_mcp_project_location_is_host_independent(monkeypatch):
     from src.tools.linux_mcp_client import LinuxMCPClient
 
     monkeypatch.setattr(LinuxMCPClient, "_missing_project_directory", lambda _self: None)
+
+
+@pytest.fixture(autouse=True)
+def _keybind_discovery_never_reads_this_host(monkeypatch):
+    """Tests must not query the real compositor or the developer's ~/.config."""
+    import src.llm.brain as brain
+    import src.tools.keybinds as keybinds
+
+    monkeypatch.setattr(keybinds, "_live_hyprland_binds", lambda: None)
+    monkeypatch.setattr(brain, "main_modifier_hint", lambda: "")
