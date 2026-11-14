@@ -6,7 +6,7 @@ import asyncio
 import importlib.util
 import subprocess
 from pathlib import Path
-from typing import Any, Callable, Optional, Union, get_origin, get_args
+from typing import Any, Callable, Literal, Optional, Union, get_origin, get_args
 from pydantic import BaseModel, Field
 import yaml
 
@@ -159,7 +159,7 @@ class CustomPythonToolDefinition:
             args = get_args(annotation)
 
             enum_values = None
-            if str(origin) == "typing.Literal" or origin is getattr(typing, "Literal", None) if "typing" in globals() else False:
+            if origin is Literal:
                 enum_values = list(args)
                 param_type = "string"
             elif annotation in type_map:

@@ -2,10 +2,13 @@ import asyncio
 import pytest
 import os
 from pathlib import Path
+from typing import Literal
+
 from src.tools.custom import (
     CustomToolManager,
     CustomToolDefinition,
-    CustomCommandStep
+    CustomCommandStep,
+    CustomPythonToolDefinition
 )
 
 @pytest.mark.asyncio
@@ -72,6 +75,17 @@ def test_interpolate_command_params_does_not_reexpand_values():
     )
     assert result == "echo '{b}' 'x; touch PWNED_TEST'"
     assert shlex.split(result) == ["echo", "{b}", "x; touch PWNED_TEST"]
+
+def test_python_tool_literal_annotation_becomes_enum_schema():
+    def handler(mode: Literal["fast", "slow"], count: int = 1):
+        """Adjustable no-op handler used only for schema extraction."""
+
+    tool_def = CustomPythonToolDefinition(name="lit", description="d", handler=handler)
+    props = tool_def.schema["properties"]
+    assert props["mode"]["type"] == "string"
+    assert props["mode"]["enum"] == ["fast", "slow"]
+    assert props["count"]["type"] == "integer"
+    assert tool_def.schema["required"] == ["mode"]
 
 @pytest.mark.asyncio
 async def test_timeout_user_specified(tmp_path):
