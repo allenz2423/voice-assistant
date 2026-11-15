@@ -550,6 +550,31 @@ async def test_browser_profile_guard_covers_firefox_and_password_stores():
     assert "forbidden for privacy" not in allowed
 
 
+@pytest.mark.asyncio
+async def test_screenshot_guard_blocks_command_substitution():
+    """The capture guard must not be bypassed by running the capture tool
+    through shell substitution, which defeats focused-window scoping."""
+    cfg = load_config()
+    brain = AdamBrain(cfg, None, None, None, None)
+
+    # scrot/maim are not installed here, so these would only ever fail with
+    # "command not found" - the assertion is about the refusal, not the tool.
+    blocked = [
+        "x=$(scrot -u out.png)",
+        "echo `maim -i 1`",
+        "echo hi; $(scrot) out.png",
+    ]
+    for command in blocked:
+        result = await brain._execute_tool("run_bash_command", {"command": command})
+        assert "capture_screenshot" in result, f"{command!r} was not refused: {result!r}"
+
+    # Searching for the word "import" as an argument stays allowed.
+    allowed = await brain._execute_tool(
+        "run_bash_command", {"command": "echo import src/main.py"}
+    )
+    assert "capture_screenshot" not in allowed, f"legitimate command refused: {allowed!r}"
+
+
 # ==============================================================================
 # 6. SPEAKER ECHO DETECTION TESTS
 # ==============================================================================

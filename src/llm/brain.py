@@ -203,6 +203,13 @@ _SWEEP_ROOTS: tuple[str, ...] = (
 )
 
 
+# Shell token positions for the capture guard: command start, a separator, or
+# a subshell/brace/backtick opener. ``import`` additionally requires a
+# non-space opener so searching for the word "import" stays allowed.
+_CAPTURE_DELIMITER = r"(?:^|[\s;&|()`{}])"
+_IMPORT_DELIMITER = r"(?:^\s*|[;&|()`{}]\s*)"
+
+
 def _command_sweeps_root_or_home(cmd: str) -> bool:
     """True when a grep/find command sweeps the filesystem root or a home tree.
 
@@ -5559,8 +5566,13 @@ class AdamBrain:
             elif re.match(r"^tracepath\b", cmd) and "-m" not in cmd:
                 cmd = f"{cmd} -m 10 -n"
 
-            # Guard against shell screen capture tools as fallback
-            if re.search(r"(?:^|[;&|\s])(grim|slurp|scrot|maim)\b", cmd) or re.search(r"(?:^\s*|[;&|]\s*)import\s+", cmd):
+            # Guard against shell screen capture tools as fallback. The
+            # delimiter class includes substitution/compound openers ($(`,
+            # backticks, `(`, `{`) so a capture cannot be hidden inside a
+            # subshell and escape focused-window scoping.
+            if re.search(_CAPTURE_DELIMITER + r"(grim|slurp|scrot|maim)\b", cmd) or re.search(
+                _IMPORT_DELIMITER + r"import\s+", cmd
+            ):
                 return "Error: Shell screenshot commands cannot be executed through run_bash_command. Use capture_screenshot or observe_desktop within focused-window scope."
 
             # Guard against browser profile / history / cookie / password-store
