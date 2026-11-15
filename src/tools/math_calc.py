@@ -99,6 +99,17 @@ def calculate_math(expression: str) -> str:
         val = float(m_bytes.group(1))
         return f"{val} gigabytes is equal to {val * 1024:.0f} megabytes."
 
+    # e.g., "15% of 250", "15 percent of 250" — the tool schema advertises this
+    # phrasing, but the AST path rejects it (bare '%' is modulo, 'of' is no operand).
+    m_percent = re.match(r"^([0-9.]+)\s*(?:%|percent)\s+of\s+([0-9.]+)$", expr, re.IGNORECASE)
+    if m_percent:
+        val = float(m_percent.group(1))
+        total = float(m_percent.group(2))
+        res = val * total / 100
+        if float(res).is_integer():
+            res = int(res)
+        return f"{val} percent of {total} is {res:,}."
+
     # 2. General safe AST math evaluation
     # Protect hex literals (0x10) from the spoken-multiplication rewrite, or
     # "0x10 + 1" would silently evaluate 0*10+1 and confidently answer 1.

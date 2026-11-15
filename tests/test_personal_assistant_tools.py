@@ -187,6 +187,17 @@ def test_calculate_math():
     assert "4" in calculate_math("sqrt(16)")
     assert "15" in calculate_math("10% of 150")
 
+
+def test_calculate_math_handles_percent_of_phrasing():
+    # The tool schema advertises '15% of 250' as a valid expression; the AST
+    # path used to reject it outright (bare '%' is modulo, 'of' has no operand).
+    from src.tools.math_calc import calculate_math
+
+    result = calculate_math("15% of 250")
+    assert "Could not evaluate" not in result
+    assert "37.5" in result
+    assert "15" in calculate_math("15 percent of 100")
+
 def test_calculate_math_keeps_hex_literals_despite_x_rewrite():
     # The spoken-multiplication rewrite ("2x + 3" -> "2* + 3") must not corrupt
     # hex literals: 0x10 used to silently become 0*10 and answer 1.
