@@ -51,19 +51,39 @@ class PriorityAudioArbiter:
         async with self._drain_lock:
             while True:
                 message = None
+                priority = 1
                 async with self._state_lock:
                     if not self.notification_queue or self.current_state != SystemState.IDLE_LISTENING:
                         break
-                    _, message = heapq.heappop(self.notification_queue)
+                    priority, message = heapq.heappop(self.notification_queue)
                     self.current_state = SystemState.ASSISTANT_SPEAKING
 
                 if message:
                     if self.earcon:
                         self.earcon.play("done")
                     await asyncio.sleep(0.05)
-                    await self.tts.speak_async(message)
-
-                    async with self._state_lock:
-                        # Only return to IDLE_LISTENING if state wasn't changed by user interrupt during speech
-                        if self.current_state == SystemState.ASSISTANT_SPEAKING:
-                            self.current_state = SystemState.IDLE_LISTENING
+                    delivered = False
+                    try:
+                        await self.tts.speak_async(message)
+                        delivered = True
+                    except Exception as exc:
+                        # A failed speak (dead TTS provider, missing notify-send)
+                        # must not crash the drain task: that would drop this
+                        # message and leave the arbiter stuck in
+                        # ASSISTANT_SPEAKING, wedging the whole queue.
+                        print(
+                            f"[Arbiter] Notification delivery failed ({type(exc).__name__}); requeueing.",
+                            flush=True,
+                        )
+                    finally:
+                        async with self._state_lock:
+                            if not delivered:
+                                # Re-queue so the next idle transition retries it.
+                                heapq.heappush(self.notification_queue, (priority, message))
+                            # Only return to IDLE_LISTENING if state wasn't changed by user interrupt during speech
+                            if self.current_state == SystemState.ASSISTANT_SPEAKING:
+                                self.current_state = SystemState.IDLE_LISTENING
+                    if not delivered:
+                        # Stop draining on delivery failure so we neither spin
+                        # re-trying the same message nor report success.
+                        break
