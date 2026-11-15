@@ -1204,6 +1204,40 @@ class AdamDaemon:
             action_summary = summary or "Action"
             await self.tts.speak_async(f"{action_summary} completed.")
 
+    async def _execute_confirmed_batch_transcode(self, action: dict) -> None:
+        """Start one sandboxed ffmpeg job for every file the user confirmed."""
+        files = action.get("files", [])
+        encoder_args = action.get("encoder_args", [])
+        output_dir = action.get("output_dir", "")
+        used_names: set[str] = set()
+        started = 0
+        last_pid = None
+        for index, infile_str in enumerate(files):
+            infile = Path(infile_str)
+            out_name = f"{infile.stem}_av1.mkv"
+            # rglob can match same-stem files in different subdirectories;
+            # they must not fight over one output path.
+            counter = 1
+            while out_name in used_names:
+                out_name = f"{infile.stem}_av1 ({counter}).mkv"
+                counter += 1
+            used_names.add(out_name)
+            cmd = ["ffmpeg", "-y", "-i", infile_str] + encoder_args + [f"{output_dir}/{out_name}"]
+            last_pid = await self.supervisor.start_sandboxed_job(
+                job_id=f"transcode_{index + 1}_{infile.stem[:10]}",
+                raw_cmd=cmd,
+                arbiter=self.arbiter,
+            )
+            started += 1
+        if started == 1:
+            await self.tts.speak_async(
+                f"Started background transcoding with PID {last_pid}. I'll alert you when it's done."
+            )
+        elif started > 1:
+            await self.tts.speak_async(
+                f"Started {started} background transcodes. I'll alert you when each one is done."
+            )
+
     async def _monitor_execution_interrupt(
         self,
         react_task: asyncio.Task,
@@ -2267,19 +2301,7 @@ class AdamDaemon:
                                     msg += f" Renamed {collisions} colliding files."
                                 await self.tts.speak_async(msg)
                             elif action.get("type") == "batch_transcode":
-                                files = action.get("files", [])
-                                encoder_args = action.get("encoder_args", [])
-                                output_dir = action.get("output_dir", "")
-                                if files:
-                                    infile = files[0]
-                                    outfile = f"{output_dir}/{Path(infile).stem}_av1.mkv"
-                                    cmd = ["ffmpeg", "-y", "-i", infile] + encoder_args + [outfile]
-                                    pid = await self.supervisor.start_sandboxed_job(
-                                        job_id=f"transcode_{Path(infile).stem[:10]}",
-                                        raw_cmd=cmd,
-                                        arbiter=self.arbiter
-                                    )
-                                    await self.tts.speak_async(f"Started background transcoding with PID {pid}. I'll alert you when it's done.")
+                                await self._execute_confirmed_batch_transcode(action)
                             elif action.get("type") == "linux_mcp_tool":
                                 action["_allowed_tools"] = action_scope
                                 spoken = await self.brain.run_confirmed_linux_mcp_action(action)

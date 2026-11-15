@@ -255,6 +255,51 @@ async def test_execute_confirmed_command_power_and_tools():
     assert executed_tools[0] == ("control_media_app", {"app": "firefox", "action": ""})
 
 
+@pytest.mark.asyncio
+async def test_confirmed_batch_transcode_starts_every_confirmed_file():
+    # The confirmation prompt promises "Transcoding N files"; the executor used
+    # to spawn ffmpeg for files[0] only, silently dropping the rest of the plan.
+    from src.main import AdamDaemon
+
+    tts = MockTTS()
+    assistant = object.__new__(AdamDaemon)
+    assistant.tts = tts
+    assistant.arbiter = None
+
+    jobs = []
+    class FakeSupervisor:
+        async def start_sandboxed_job(self, job_id, raw_cmd, arbiter=None):
+            jobs.append((job_id, raw_cmd))
+            return 1000 + len(jobs)
+
+    assistant.supervisor = FakeSupervisor()
+
+    await assistant._execute_confirmed_batch_transcode({
+        "type": "batch_transcode",
+        # Same stem in different subdirs must not fight over one output name.
+        "files": ["/d/a/show.mkv", "/d/b/show.mkv", "/d/c/other.mkv"],
+        "encoder_args": ["-c:v", "libsvtav1"],
+        "output_dir": "/ws/transcoded",
+    })
+
+    assert len(jobs) == 3
+    outs = [cmd[-1] for _, cmd in jobs]
+    assert len(set(outs)) == 3
+    assert all(cmd[:3] == ["ffmpeg", "-y", "-i"] for _, cmd in jobs)
+    assert "Started 3 background transcodes" in tts.spoken[-1]
+
+    tts.spoken.clear()
+    jobs.clear()
+    await assistant._execute_confirmed_batch_transcode({
+        "type": "batch_transcode",
+        "files": ["/d/only.mkv"],
+        "encoder_args": [],
+        "output_dir": "/ws/transcoded",
+    })
+    assert len(jobs) == 1
+    assert "PID" in tts.spoken[-1]
+
+
 
 # ==============================================================================
 # 3. WORLD TIMEZONE & CLOCK TESTS
