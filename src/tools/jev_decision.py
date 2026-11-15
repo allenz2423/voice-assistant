@@ -18,6 +18,14 @@ class JevActionDecision:
     message: str
 
 
+def _confidence(answer: dict) -> float:
+    """Coerce the decision service's remote confidence, which is untrusted JSON."""
+    try:
+        return float(answer.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class JevDecisionClient:
     def __init__(
         self,
@@ -87,7 +95,7 @@ class JevDecisionClient:
 
         answer = (((data or {}).get("answers") or {}).get("target") or {})
         selected = str(answer.get("choice") or "").strip()
-        confidence = float(answer.get("confidence") or 0.0)
+        confidence = _confidence(answer)
         if selected.upper() == "NONE":
             return None, "Jev found no clear OCR target match."
         region = next((item for item in choices if item.ref.casefold() == selected.casefold()), None)
@@ -168,7 +176,7 @@ class JevDecisionClient:
         answers = (data or {}).get("answers") or {}
         operation_answer = answers.get("operation") or {}
         operation = str(operation_answer.get("choice") or "BLOCKED").upper()
-        operation_confidence = float(operation_answer.get("confidence") or 0.0)
+        operation_confidence = _confidence(operation_answer)
         if operation not in operation_criteria:
             return JevActionDecision("BLOCKED", None, operation_confidence, f"Jev returned unsupported operation {operation[:40]}.")
         if operation_confidence < self.min_confidence:
@@ -180,7 +188,7 @@ class JevDecisionClient:
         if operation in {"CLICK", "TYPE_TEXT"}:
             target_answer = answers.get("target") or {}
             target = str(target_answer.get("choice") or "").strip()
-            target_confidence = float(target_answer.get("confidence") or 0.0)
+            target_confidence = _confidence(target_answer)
             if target.upper() == "NONE":
                 return JevActionDecision("BLOCKED", None, operation_confidence, "Jev found no clear OCR target match.")
             region = next((item for item in regions if item.ref.casefold() == target.casefold()), None)

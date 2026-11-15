@@ -637,11 +637,23 @@ def test_jev_malformed_confidence_degrades_instead_of_raising():
     decision = client.decide_next("Open settings", "Open settings", [region])
     assert decision.operation == "BLOCKED"
     assert decision.region is None
-    assert "confidence" in decision.message.lower() or "low" in decision.message.lower()
+    assert "confidence was too low" in decision.message
+
+    # A valid operation answer with a garbage target confidence must also degrade.
+    client_target = KevDecisionClient(opener=_jev_opener(json.dumps({
+        "answers": {
+            "operation": {"choice": "CLICK", "confidence": 0.9},
+            "target": {"choice": "O1", "confidence": {"value": "high"}},
+        }
+    })))
+    decision = client_target.decide_next("Open settings", "Open settings", [region])
+    assert decision.operation == "BLOCKED"
+    assert decision.region is None
+    assert "target confidence was too low" in decision.message
 
     client2 = KevDecisionClient(opener=_jev_opener(json.dumps({
         "answers": {"target": {"choice": "O1", "confidence": "high"}}
     })))
-    picked, message = client2.choose_ocr_target("Open settings", "Open settings", [region])
+    picked, message = client2.choose_ocr_target("Open settings", "the settings control", "Open settings", [region])
     assert picked is None
-    assert "confidence" in message.lower() or "low" in message.lower()
+    assert "confidence was too low" in message
