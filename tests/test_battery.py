@@ -496,6 +496,36 @@ async def test_ping_target_validation():
     assert "-c" not in "ping 127.0.0.1"
 
 
+@pytest.mark.asyncio
+async def test_unbounded_search_guard_covers_absolute_home_forms():
+    """The root/home sweep guard must not be bypassed by spelling the same
+    root as an absolute path instead of the literal ``/`` or ``~`` token."""
+    cfg = load_config()
+    brain = AdamBrain(cfg, None, None, None, None)
+
+    # Each command is bounded by -maxdepth (or targets /root, which is not
+    # readable) so it cannot sweep even while the guard fails open.
+    blocked = [
+        "find /home -maxdepth 1 -name adam_secret_marker",
+        "find /root -maxdepth 1 -name adam_secret_marker",
+        'find "/" -maxdepth 1 -name adam_secret_marker',
+        "find $HOME -maxdepth 1 -name adam_secret_marker",
+        f"find {Path.home()} -maxdepth 1 -name adam_secret_marker",
+        "grep -r adam_secret_marker /root",
+    ]
+    for command in blocked:
+        result = await brain._execute_tool("run_bash_command", {"command": command})
+        assert "Unbounded filesystem searches" in result, (
+            f"{command!r} was not refused: {result!r}"
+        )
+
+    # A bounded search under a project directory stays allowed.
+    allowed = await brain._execute_tool(
+        "run_bash_command", {"command": "find . -maxdepth 1 -name adam_secret_marker"}
+    )
+    assert "Unbounded filesystem searches" not in allowed
+
+
 # ==============================================================================
 # 6. SPEAKER ECHO DETECTION TESTS
 # ==============================================================================

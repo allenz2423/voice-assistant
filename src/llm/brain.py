@@ -195,6 +195,33 @@ def _names_arg(args: dict) -> list[str]:
     return [str(name) for name in names]
 
 
+# Spellings of the sweep roots: all users' homes, root's home, the filesystem
+# root, and the home reference in every shell form (~, ~/, $HOME, ${HOME}).
+# The real home path of this user is added at call time.
+_SWEEP_ROOTS: tuple[str, ...] = (
+    "/home/", "/home", "/root/", "/root", "/", "~/", "~", "$HOME", "${HOME}",
+)
+
+
+def _command_sweeps_root_or_home(cmd: str) -> bool:
+    """True when a grep/find command sweeps the filesystem root or a home tree.
+
+    The guard must fire for every spelling of the same root: naming it
+    absolutely (``/home``, ``/root``, this user's home path) or via a variable
+    (``$HOME``) is the same whole-tree search as bare ``/`` or ``~``. Deeper
+    paths (a project or notes directory) stay allowed, as before.
+    """
+    if not re.search(r"\b(?:grep|find)\b", cmd):
+        return False
+    home = str(Path.home())
+    roots = [home] + [root for root in _SWEEP_ROOTS if root != home]
+    swept = "(?:%s)" % "|".join(re.escape(root) for root in roots)
+    # Unquoted root token (delimited by shell syntax) or a fully quoted one.
+    unquoted = r"\b(?:grep|find)\b[^\n]*?[\s;&|]" + swept + r"(?=[\s;&|]|$)"
+    quoted = r"\b(?:grep|find)\b[^\n]*?['\"]" + swept + r"['\"]"
+    return re.search(unquoted, cmd) is not None or re.search(quoted, cmd) is not None
+
+
 # tool name -> (module, function, args -> kwargs). Imported lazily so optional
 # integrations never slow Adam's startup or break it when unconfigured.
 INTEGRATION_TOOL_HANDLERS = {
@@ -5541,7 +5568,7 @@ class AdamBrain:
                 return "Error: Inspecting browser user profiles, history databases, or cookies via shell is forbidden for privacy."
 
             # Guard against unbounded root / home filesystem searches
-            if re.search(r"\b(grep|find)\b[^\n]*\s+(?:/|~/?)(?:\s|$)", cmd):
+            if _command_sweeps_root_or_home(cmd):
                 return "Error: Unbounded filesystem searches across root or home are blocked."
             try:
                 import signal
