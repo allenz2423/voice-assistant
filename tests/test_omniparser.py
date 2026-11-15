@@ -3,6 +3,7 @@ import json
 import struct
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -198,3 +199,92 @@ def test_omniparser_real_worker_if_installed():
     finally:
         grounder.close()
         assert grounder._process is None
+
+
+class _HangingStdout:
+    """First startup line can succeed; every later read blocks for a long time."""
+
+    def __init__(self, *, ready_first: bool):
+        self.ready_first = ready_first
+        self.calls = 0
+
+    def readline(self):
+        self.calls += 1
+        if self.ready_first and self.calls == 1:
+            return b"READY\n"
+        threading.Event().wait(8)
+        return b""
+
+
+class _HangingProc:
+    def __init__(self, *, ready_first: bool):
+        self.stdin = MagicMock()
+        self.stdout = _HangingStdout(ready_first=ready_first)
+        self.stderr = io.BytesIO(b"stuck in cuda init")
+        self.terminated = False
+        self.killed = False
+
+    def poll(self):
+        return 0 if self.terminated or self.killed else None
+
+    def terminate(self):
+        self.terminated = True
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def _hanging_popen(ready_first: bool):
+    procs: list[_HangingProc] = []
+
+    def make_proc(*_args, **_kwargs):
+        proc = _HangingProc(ready_first=ready_first)
+        procs.append(proc)
+        return proc
+
+    return make_proc, procs
+
+
+def test_omniparser_startup_hang_is_bounded():
+    make_proc, procs = _hanging_popen(ready_first=False)
+    with patch("subprocess.Popen", side_effect=make_proc), \
+         patch.object(Path, "is_file", return_value=True):
+        grounder = OmniParserScreenshotGrounder(
+            enabled=True,
+            device="cpu",
+            python_path="/fake/bin/python",
+            model_path="/fake/models/omniparser.pt",
+            timeout_seconds=0.2,
+            startup_timeout_seconds=0.2,
+        )
+        started = time.perf_counter()
+        with pytest.raises(RuntimeError, match="timed out"):
+            grounder.annotate(sample_png_bytes())
+        elapsed = time.perf_counter() - started
+        grounder.close()
+    assert elapsed < 5, f"startup read was unbounded: {elapsed:.1f}s"
+    assert procs and all(proc.killed for proc in procs)
+
+
+def test_omniparser_roundtrip_hang_is_bounded():
+    make_proc, procs = _hanging_popen(ready_first=True)
+    with patch("subprocess.Popen", side_effect=make_proc), \
+         patch.object(Path, "is_file", return_value=True):
+        grounder = OmniParserScreenshotGrounder(
+            enabled=True,
+            device="cpu",
+            python_path="/fake/bin/python",
+            model_path="/fake/models/omniparser.pt",
+            timeout_seconds=0.2,
+            startup_timeout_seconds=0.5,
+        )
+        started = time.perf_counter()
+        with pytest.raises(RuntimeError, match="timed out"):
+            grounder.annotate(sample_png_bytes())
+        elapsed = time.perf_counter() - started
+        grounder.close()
+    assert elapsed < 5, f"worker response read was unbounded: {elapsed:.1f}s"
+    assert procs and all(proc.killed for proc in procs)

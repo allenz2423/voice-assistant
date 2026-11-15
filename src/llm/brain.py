@@ -2738,6 +2738,7 @@ class AdamBrain:
                 confidence_threshold=vision_cfg.confidence_threshold,
                 max_regions=min(30, vision_cfg.max_regions),
                 timeout_seconds=vision_cfg.timeout_seconds,
+                startup_timeout_seconds=getattr(vision_cfg, "startup_timeout_seconds", 15.0),
                 preload=preload_vision,
             )
         self.computer_controller = ComputerController(

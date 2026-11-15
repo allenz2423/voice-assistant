@@ -31,6 +31,7 @@ class OmniParserScreenshotGrounder:
         confidence_threshold: float = 0.05,
         max_regions: int = 60,
         timeout_seconds: float = 15.0,
+        startup_timeout_seconds: float = 30.0,
         worker_path: str | Path | None = None,
         preload: bool = False,
     ) -> None:
@@ -42,6 +43,7 @@ class OmniParserScreenshotGrounder:
         self.confidence_threshold = confidence_threshold
         self.max_regions = max_regions
         self.timeout_seconds = timeout_seconds
+        self.startup_timeout_seconds = startup_timeout_seconds
         self.worker_path = Path(worker_path) if worker_path else (
             Path(__file__).resolve().parents[2] / "tools" / "omniparser_infer.py"
         )
@@ -50,6 +52,31 @@ class OmniParserScreenshotGrounder:
         atexit.register(self.close)
         if preload and self.enabled:
             self.load()
+
+    def _read_bounded(
+        self, proc: subprocess.Popen, read, *, limit: float, stage: str
+    ) -> bytes:
+        """Bound every worker pipe read.
+
+        The grounder runs while the shared desktop action lock is held
+        (``ComputerController._serialized``), so an unbounded pipe read against
+        a wedged detector would park every desktop tool. Killing the worker
+        closes its pipes, which releases the blocked reader thread."""
+        outcome: list[bytes] = []
+
+        def drain() -> None:
+            try:
+                outcome.append(bytes(read()))
+            except Exception:
+                outcome.append(b"")
+
+        reader = threading.Thread(target=drain, daemon=True, name="adam-omniparser-reader")
+        reader.start()
+        reader.join(timeout=max(0.05, limit))
+        if reader.is_alive():
+            proc.kill()
+            raise RuntimeError(f"OmniParser worker {stage} timed out after {limit:.1f}s.")
+        return outcome[0] if outcome else b""
 
     def _ensure_worker(self) -> subprocess.Popen:
         if self._process is not None and self._process.poll() is None:
@@ -79,9 +106,16 @@ class OmniParserScreenshotGrounder:
             env=env,
         )
         try:
-            line = proc.stdout.readline().decode("utf-8", errors="replace").strip() if proc.stdout else ""
+            raw = self._read_bounded(
+                proc, proc.stdout.readline,
+                limit=self.startup_timeout_seconds, stage="startup read",
+            ) if proc.stdout else b""
+            line = raw.decode("utf-8", errors="replace").strip()
             if line != "READY":
-                err = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr else ""
+                err = self._read_bounded(
+                    proc, proc.stderr.read,
+                    limit=self.startup_timeout_seconds, stage="startup error read",
+                ).decode("utf-8", errors="replace").strip() if proc.stderr else ""
                 proc.kill()
                 raise RuntimeError(err[-500:] or f"OmniParser worker failed to start (got {line!r}).")
         except Exception:
@@ -136,7 +170,11 @@ class OmniParserScreenshotGrounder:
                     log_duration("omniparser.request_write", write_started, image_bytes=len(image))
 
                     response_started = time.perf_counter()
-                    line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+                    raw = self._read_bounded(
+                        proc, proc.stdout.readline,
+                        limit=self.timeout_seconds, stage="response read",
+                    )
+                    line = raw.decode("utf-8", errors="replace").strip()
                     log_duration("omniparser.worker_response_wait", response_started)
                     if not line:
                         raise RuntimeError("OmniParser worker exited or returned empty response.")

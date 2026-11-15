@@ -118,7 +118,8 @@ computer_vision:
   model_path: "~/.local/share/adam/models/omniparser-yolov8n.pt"
   confidence_threshold: 0.05
   max_regions: 60
-  timeout_seconds: 15.0
+  timeout_seconds: 15.0 # Bound each detector round trip; a wedged worker must not stall desktop tools
+  startup_timeout_seconds: 15.0 # Bound worker process startup (model load), including first lazy load
 
 tts:
   engine: "kokoro"             # "kokoro" | "openai" (cloud speech) | "piper" | "cosyvoice" | "silent" (desktop notifications)

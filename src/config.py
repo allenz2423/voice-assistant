@@ -172,6 +172,7 @@ class ComputerVisionConfig(BaseModel):
     confidence_threshold: float = 0.05
     max_regions: int = 60
     timeout_seconds: float = 15.0
+    startup_timeout_seconds: float = 15.0
 
     @field_validator("confidence_threshold")
     @classmethod
