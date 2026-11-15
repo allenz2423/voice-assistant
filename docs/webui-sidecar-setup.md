@@ -110,7 +110,7 @@ At 920px and below, the dashboard switches to a single-column layout with an acc
 - **Modal Trigger:** The header `Auth` badge serves as an accessible button indicating the current state (`Auth: Active`, `Auth: Required`, or `Auth: Off (Loopback)`). Activating it via click or keyboard opens the configuration dialog.
 - **Keyboard Focus Trap:** While the modal is open, keyboard focus is trapped within the dialog's interactive elements (`Tab` and `Shift + Tab` cycle focus without leaking to background elements).
 - **Escape Dismissal:** Pressing **`Escape`** closes the dialog and restores focus to the trigger button.
-- **Token Storage:** Tokens are stored locally in the browser's `localStorage`. The frontend exchanges the Bearer token via loopback HTTP `POST /api/auth/session` to set a one-hour, HttpOnly, Strict-SameSite cookie scoped to `/api/ws`.
+- **Token Storage:** Tokens are stored locally in the browser's `localStorage`. The frontend exchanges the Bearer token via loopback HTTP `POST /api/auth/session` to set a one-hour, HttpOnly, Strict-SameSite cookie scoped to `/api/ws`. The cookie holds a short-lived signed session value derived from the token; it never stores the raw token itself.
 
 ### 6. Live Status Badges & Tool Feed
 - **Header Status Cluster:** Live indicator badges show connection health (`Connected (Daemon)`, `Connected (Loopback)`, or `Disconnected`), runtime state (`IDLE`, `PROCESSING_REACT`, `AWAITING_CONFIRMATION`, `ASSISTANT_SPEAKING`), model route, meeting mode, TTS mode (`Silent`), and loopback binding.
@@ -134,7 +134,7 @@ If `webui.auth_token` is configured:
 - The browser frontend prompts for the token via the **Auth Token Modal**.
 - Tokens are stored locally in the browser's `localStorage` and sent with:
   - HTTP request header: `Authorization: Bearer <token>`
-  - A loopback HTTP session exchange (`POST /api/auth/session`) that sets a one-hour, HttpOnly, Strict-SameSite cookie scoped to `/api/ws`.
+  - A loopback HTTP session exchange (`POST /api/auth/session`) that sets a one-hour, HttpOnly, Strict-SameSite cookie scoped to `/api/ws`. The cookie carries a derived, expiring session signature, not the raw token.
 - The Auth badge in the UI displays `Auth: Active` when authenticated or `Auth: Required` when authentication is needed.
 
 ### Existing HTTP & WebSocket Routes

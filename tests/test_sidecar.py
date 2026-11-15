@@ -601,6 +601,11 @@ async def test_server_authentication_flow():
         assert cookie["httponly"] is True
         assert cookie["path"] == "/api/ws"
         assert cookie["samesite"] == "Strict"
+        # The cookie must be a derived session value, never the raw bearer
+        # secret: a leaked cookie jar (browser-profile backup) must not
+        # disclose the API token itself.
+        assert cookie.value != token
+        session_value = cookie.value
 
         ws = await client.ws_connect("/api/ws")
         assert (await ws.receive_json(timeout=2))["type"] == "status"
@@ -610,6 +615,52 @@ async def test_server_authentication_flow():
             "/api/auth/session", headers={"Authorization": f"Bearer {token}"}
         )
         assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_sidecar_session_cookie_expiry_and_bearer_parity():
+    arbiter = MockArbiter()
+    brain = MockBrain()
+    daemon = MagicMock(arbiter=arbiter, brain=brain, memory_manager=None)
+    bridge = DaemonBridge(daemon)
+
+    token = "secret-token-456"
+    config = WebUIConfig(enabled=True, host="127.0.0.1", port=8765, auth_token=token)
+    app = create_app(config, bridge)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/auth/session", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert resp.status == 200
+        session_value = resp.cookies["adam_webui_ws_auth"].value
+        assert session_value != token
+
+        # Derivation contract: only a correctly signed, unexpired value that
+        # was derived from THIS token validates.
+        from sidecar.server import _make_session_value, _session_value_is_valid
+
+        assert _session_value_is_valid(token, session_value)
+        assert not _session_value_is_valid(token, token)
+        tampered = f"{session_value[:-2]}{'aa' if not session_value.endswith('aa') else 'bb'}"
+        assert not _session_value_is_valid(token, tampered)
+        assert not _session_value_is_valid(token, _make_session_value(token, 0))
+        assert not _session_value_is_valid("other-token", session_value)
+        assert not _session_value_is_valid(token, "no-dot-signature")
+
+        # The cookie is scoped to the WebSocket handshake; the HTTP API still
+        # requires the bearer header.
+        resp = await client.get("/api/history")
+        assert resp.status == 401
+        resp = await client.get("/api/history", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status == 200
+
+        # auth/status reports the derived value as authenticated, garbage not.
+        resp = await client.get(
+            "/api/auth/status", cookies={"adam_webui_ws_auth": session_value}
+        )
+        assert (await resp.json())["authenticated"] is True
+        resp = await client.get("/api/auth/status", cookies={"adam_webui_ws_auth": "garbage"})
+        assert (await resp.json())["authenticated"] is False
 
 
 @pytest.mark.asyncio

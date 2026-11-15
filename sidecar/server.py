@@ -12,6 +12,7 @@ import json
 import logging
 import hashlib
 import inspect
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,6 +24,48 @@ from sidecar.bridge import RuntimeBridge
 STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger("adam.sidecar")
 WS_AUTH_COOKIE = "adam_webui_ws_auth"
+WS_SESSION_TTL_SECONDS = 3600
+
+
+def _make_session_value(auth_token: str, expiry: int) -> str:
+    """Derive a short-lived session cookie value from the auth token.
+
+    The cookie never carries the bearer secret itself: it is ``expiry.HMAC``,
+    so a leaked cookie jar (a browser-profile backup, an XSS that can read
+    non-HttpOnly state, a proxy log) cannot disclose the API token, and an
+    individual session value is useless once its expiry passes."""
+    signature = hmac.new(
+        auth_token.encode(), str(expiry).encode(), hashlib.sha256
+    ).hexdigest()
+    return f"{expiry}.{signature}"
+
+
+def _session_value_is_valid(auth_token: str, value: str) -> bool:
+    expiry_text, separator, signature = value.partition(".")
+    if not separator or not expiry_text or not signature:
+        return False
+    try:
+        expiry = int(expiry_text)
+    except ValueError:
+        return False
+    if expiry < time.time():
+        return False
+    expected = hmac.new(
+        auth_token.encode(), expiry_text.encode(), hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+def _bearer_matches(request: web.Request, auth_token: str) -> bool:
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return False
+    return hmac.compare_digest(auth_header[7:].strip().encode(), auth_token.encode())
+
+
+def _session_cookie_valid(request: web.Request, auth_token: str) -> bool:
+    cookie = request.cookies.get(WS_AUTH_COOKIE, "")
+    return bool(cookie) and _session_value_is_valid(auth_token, cookie)
 
 
 def ui_revision() -> str:
@@ -88,15 +131,14 @@ def create_auth_middleware(auth_token: str):
         if request.path == "/api/auth/status":
             return await handler(request)
 
-        # The WebSocket uses a scoped HttpOnly cookie; HTTP APIs use a bearer header.
-        auth_header = request.headers.get("Authorization", "")
-        token = ""
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:].strip()
-        else:
-            token = request.cookies.get(WS_AUTH_COOKIE, "")
-
-        if not hmac.compare_digest(token.encode(), auth_token.encode()):
+        # The WebSocket authenticates with a scoped HttpOnly cookie carrying a
+        # derived, expiring session value; HTTP APIs use a bearer header. The
+        # server accepts that cookie on the handshake path only, rather than
+        # relying on the browser-enforced cookie path.
+        if not (
+            _bearer_matches(request, auth_token)
+            or (request.path == "/api/ws" and _session_cookie_valid(request, auth_token))
+        ):
             return web.json_response(
                 {
                     "error": "Unauthorized: valid authentication token required",
@@ -270,28 +312,31 @@ class SidecarServer:
         return web.json_response(status_data)
 
     async def handle_auth_status(self, request: web.Request) -> web.Response:
-        auth_header = request.headers.get("Authorization", "")
-        token = ""
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:].strip()
-        else:
-            token = request.cookies.get(WS_AUTH_COOKIE, "")
-
         required = bool(self.config.auth_token)
-        valid = (not required) or hmac.compare_digest(str(token).encode(), self.config.auth_token.encode())
+        if required:
+            valid = _bearer_matches(request, self.config.auth_token) or _session_cookie_valid(
+                request, self.config.auth_token
+            )
+        else:
+            valid = True
         return web.json_response({
             "auth_required": required,
             "authenticated": valid,
         })
 
     async def handle_auth_session(self, request: web.Request) -> web.Response:
-        """Exchange a bearer header for a short-lived WebSocket-only cookie."""
+        """Exchange a bearer header for a short-lived WebSocket-only cookie.
+
+        The cookie carries a derived, expiring session value (never the raw
+        bearer secret), so a leaked cookie store cannot disclose the token."""
         response = web.json_response({"ok": True, "auth_required": bool(self.config.auth_token)})
         if request.method == "POST" and self.config.auth_token:
             response.set_cookie(
                 WS_AUTH_COOKIE,
-                self.config.auth_token,
-                max_age=3600,
+                _make_session_value(
+                    self.config.auth_token, int(time.time()) + WS_SESSION_TTL_SECONDS
+                ),
+                max_age=WS_SESSION_TTL_SECONDS,
                 httponly=True,
                 secure=request.secure,
                 samesite="Strict",
