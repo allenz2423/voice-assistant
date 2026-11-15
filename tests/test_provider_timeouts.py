@@ -264,3 +264,44 @@ async def test_reasoning_disabled_retry_sends_explicit_openrouter_override(monke
 
     assert result["content"] == "I can't adjust that setting."
     assert requests[0]["reasoning"] == {"enabled": False}
+
+
+def test_local_ollama_requests_are_bounded_by_configured_timeouts(monkeypatch):
+    import src.llm.provider as provider_module
+
+    cancelled = []
+
+    class HangingClient:
+        def __init__(self, *, host):
+            self.host = host
+
+        async def chat(self, **_kwargs):
+            try:
+                await asyncio.sleep(3600)  # wedged daemon: model load stuck
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+    monkeypatch.setattr(provider_module.ollama, "AsyncClient", HangingClient)
+    config = SimpleNamespace(llm=LLMConfig(
+        provider="local",
+        local_model="some/model",
+        request_timeout_seconds=1,
+        vision_request_timeout_seconds=2,
+    ))
+    client = provider_module.UniversalLLMClient(config)
+
+    async def run_requests():
+        text = await client.chat([{"role": "user", "content": "text"}], tools=[])
+        vision = await client.chat(
+            [{"role": "user", "content": "visual", "images": [b"not-an-image"]}], tools=[]
+        )
+        return text, vision
+
+    # Pre-fix there is no request timeout at all: a wedged Ollama daemon hangs
+    # the voice turn forever, so this outer cap fails the test instead.
+    text, vision = asyncio.run(asyncio.wait_for(run_requests(), timeout=6))
+
+    assert text.get("provider_error") is True and text["tool_calls"] == []
+    assert vision.get("provider_error") is True
+    assert len(cancelled) == 2

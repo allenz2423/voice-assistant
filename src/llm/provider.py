@@ -302,7 +302,13 @@ class UniversalLLMClient:
             if openai_tools:
                 chat_kwargs["tools"] = openai_tools
 
-            response = await client.chat(**chat_kwargs)
+            # A wedged daemon (model load stuck, OOM thrash) must not hang the
+            # voice turn forever; every other provider path is already bounded.
+            has_image = any(bool(message.get("images")) for message in messages)
+            response = await asyncio.wait_for(
+                client.chat(**chat_kwargs),
+                timeout=_request_timeout_seconds(self.llm_config, has_image=has_image),
+            )
             msg = response.get("message", {})
             tool_calls = msg.get("tool_calls") or []
             content = msg.get("content") or ""
