@@ -5972,8 +5972,11 @@ class AdamBrain:
         if clean_pat:
             matches = [p for p in downloads.rglob("*") if p.is_file() and clean_pat in p.name.lower()]
 
-        # If no specific matches, check common video extensions recursively
-        if not matches:
+        # Only an empty/'*' pattern means "all videos". A specific pattern that
+        # matched nothing must NOT fall back to every video in Downloads: that
+        # silently planned unrelated files behind a confirmation prompt that
+        # falsely claimed they matched the pattern.
+        if not clean_pat:
             for ext in [".mkv", ".mp4", ".avi", ".webm"]:
                 matches.extend([p for p in downloads.rglob("*") if p.is_file() and p.suffix.lower() == ext])
 

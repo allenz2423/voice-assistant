@@ -256,6 +256,61 @@ async def test_execute_confirmed_command_power_and_tools():
 
 
 @pytest.mark.asyncio
+async def test_transcode_specific_pattern_without_match_does_not_plan_every_video():
+    # A specific file_pattern that matched nothing used to fall back to EVERY
+    # video in Downloads and then ask for confirmation with a prompt falsely
+    # claiming "Found N files matching <pattern>" — silent scope escalation
+    # past the confirmation gate.
+    from src.llm.brain import AdamBrain
+
+    with tempfile.TemporaryDirectory() as td:
+        downloads = Path(td) / "downloads"
+        downloads.mkdir()
+        for name in ("a.mkv", "b.mkv", "c.mp4", "unrelated.txt"):
+            (downloads / name).write_text("x")
+
+        cfg = load_config()
+        cfg.execution.downloads_dir = str(downloads)
+        cfg.execution.workspace_dir = str(Path(td) / "ws")
+
+        class Probe:
+            async def select_transcode_parameters(self, codec):
+                return {"args": ["-c:v", "libsvtav1"], "encoder": "libsvtav1"}
+
+        prompts = []
+        class FakeConfirmation:
+            async def request_confirmation(self, action_payload=None, prompt_text=None):
+                prompts.append((action_payload, prompt_text))
+
+        assistant = object.__new__(AdamBrain)
+        assistant.config = cfg
+        assistant.tts = MockTTS()
+        assistant.confirmation = FakeConfirmation()
+        assistant.probe = Probe()
+        assistant._confirmation_action_with_scope = lambda payload: payload
+
+        # 1. Specific pattern, no match: must report nothing found and ask for nothing.
+        result = await assistant._handle_transcode("nonexistent_show", "av1")
+        assert prompts == []
+        assert "No video files matching" in result
+        assert "nonexistent_show" in assistant.tts.spoken[-1]
+
+        # 2. A matching specific pattern plans only its matches.
+        result = await assistant._handle_transcode("*b.mkv*", "av1")
+        assert len(prompts) == 1
+        planned = [Path(f).name for f in prompts[-1][0]["files"]]
+        assert planned == ["b.mkv"]
+        assert "Found 1 files matching" in prompts[-1][1]
+
+        # 3. Wildcard pattern still means "every video" (dispatch default "*").
+        prompts.clear()
+        result = await assistant._handle_transcode("*", "av1")
+        assert len(prompts) == 1
+        planned = sorted(Path(f).name for f in prompts[-1][0]["files"])
+        assert planned == ["a.mkv", "b.mkv", "c.mp4"]
+
+
+@pytest.mark.asyncio
 async def test_confirmed_batch_transcode_starts_every_confirmed_file():
     # The confirmation prompt promises "Transcoding N files"; the executor used
     # to spawn ffmpeg for files[0] only, silently dropping the rest of the plan.
