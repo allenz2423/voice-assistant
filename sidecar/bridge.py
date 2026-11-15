@@ -14,6 +14,7 @@ import inspect
 import json
 import math
 import re
+import uuid
 from typing import Any, Callable, Awaitable
 from src.config import AppConfig, load_config
 
@@ -572,6 +573,12 @@ class DaemonBridge(RuntimeBridge):
 
         async with self._lock:
             request_state = None
+            if request_id is None:
+                # Transports without a request_id (HTTP /api/chat) still need
+                # an owned request slot: the reservation below is what keeps a
+                # microphone turn from starting during this request's
+                # memory-retrieval / ReAct-start gap.
+                request_id = f"anon-{uuid.uuid4().hex}"
             if request_id is not None:
                 request_state = self._active_webui_request
                 if request_state is None:

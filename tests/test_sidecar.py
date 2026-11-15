@@ -255,6 +255,57 @@ async def test_daemon_bridge_refuses_when_busy_with_voice_task():
     assert arbiter.current_state == SystemState.ASSISTANT_SPEAKING
 
 
+class _ReservationArbiter:
+    """Arbiter stand-in exposing the real _state_lock used for turn reservation."""
+
+    def __init__(self, initial_state=SystemState.IDLE_LISTENING):
+        self.current_state = initial_state
+        self._state_lock = asyncio.Lock()
+
+    async def set_state(self, state):
+        if isinstance(state, str):
+            state = getattr(SystemState, state, state)
+        self.current_state = state
+
+
+@pytest.mark.asyncio
+async def test_daemon_bridge_reserves_turn_for_request_without_id():
+    # HTTP /api/chat carries no request_id; the turn must still reserve the
+    # arbiter atomically so a microphone loop reading IDLE_LISTENING during
+    # memory retrieval cannot start a second ReAct turn on shared brain state.
+    arbiter = _ReservationArbiter(SystemState.IDLE_LISTENING)
+    brain = MockBrain()
+    state_at_memory_lookup = []
+
+    class SlowMemory:
+        def retrieve_context(self, text):
+            state_at_memory_lookup.append(arbiter.current_state)
+            return None
+
+    daemon = MagicMock(arbiter=arbiter, brain=brain, memory_manager=SlowMemory())
+    daemon._retrieve_memory_context = None
+
+    async def execute_turn(text, **kwargs):
+        await arbiter.set_state("PROCESSING_REACT")
+        return "Done."
+
+    daemon._execute_turn = execute_turn
+    bridge = DaemonBridge(daemon)
+
+    first = asyncio.create_task(bridge.handle_user_message("open firefox"))
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(bridge.handle_user_message("second"))
+    results = await asyncio.gather(first, second)
+
+    # The microphone loop starts a turn only while IDLE_LISTENING; the HTTP
+    # request must reserve PROCESSING_REACT before its memory lookup runs.
+    assert state_at_memory_lookup and all(
+        state == SystemState.PROCESSING_REACT for state in state_at_memory_lookup
+    )
+    assert all(result["status"] == "completed" for result in results)
+    assert arbiter.current_state == SystemState.IDLE_LISTENING
+
+
 @pytest.mark.asyncio
 async def test_daemon_bridge_processes_turn_safely():
     arbiter = MockArbiter(SystemState.IDLE_LISTENING)
