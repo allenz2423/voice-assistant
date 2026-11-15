@@ -145,6 +145,41 @@ def test_volume_control():
         res = volume_control("up", 5)
         assert "volume" in res.lower()
 
+
+def test_audio_and_kill_tools_bound_hung_helpers():
+    # volume_control/kill_process run under the shared desktop-action lock
+    # (_run_desktop_action). wpctl/pactl block on the audio daemon socket and
+    # pkill can stall on wedged procfs: with no timeout a single wedged call
+    # parked that lock and starved every other desktop tool. Every call must
+    # carry a timeout and a hung helper must return a string, not raise.
+    import subprocess as sp
+    from unittest.mock import patch
+    from src.tools import system_telemetry
+
+    calls = []
+
+    def hung_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        raise sp.TimeoutExpired(cmd=argv[0], timeout=kwargs.get("timeout"))
+
+    with patch.object(system_telemetry.shutil, "which", lambda name: f"/usr/bin/{name}"), \
+         patch.object(system_telemetry.subprocess, "run", hung_run):
+        vol = system_telemetry.volume_control("up", 5)
+        assert "did not respond" in vol.lower()
+        assert calls[-1][1].get("timeout"), "wpctl call had no timeout"
+
+        kill = system_telemetry.kill_process("SomeApp", force=True)
+        assert "still pending" in kill.lower()
+        assert calls[-1][1].get("timeout"), "pkill call had no timeout"
+
+        kill_pid = system_telemetry.kill_process("4321")
+        assert "still pending" in kill_pid.lower()
+        assert calls[-1][1].get("timeout"), "kill call had no timeout"
+
+        devices = system_telemetry.list_audio_devices()
+        assert isinstance(devices, str)
+        assert all(kwargs.get("timeout") for _, kwargs in calls), "a pactl call had no timeout"
+
 def test_now_playing():
     res = get_now_playing()
     assert isinstance(res, str)

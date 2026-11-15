@@ -182,12 +182,17 @@ def kill_process(target: str, force: bool = False) -> str:
         return "Please specify a PID or process name to terminate."
 
     flag = "-9" if force else "-15"
-    if t.isdigit():
-        subprocess.run(["kill", flag, t], check=False)
-        return f"Sent termination signal to PID {t}."
-    else:
-        subprocess.run(["pkill", flag, "-f", t], check=False)
-        return f"Sent termination signal to processes matching '{t}'."
+    try:
+        if t.isdigit():
+            subprocess.run(["kill", flag, t], check=False, timeout=5)
+            return f"Sent termination signal to PID {t}."
+        else:
+            subprocess.run(["pkill", flag, "-f", t], check=False, timeout=5)
+            return f"Sent termination signal to processes matching '{t}'."
+    except subprocess.TimeoutExpired:
+        # kill/pkill only block on an unresponsive PID or a wedged procfs; never
+        # hold the shared desktop-action lock waiting on them.
+        return f"The terminate request for '{t}' is still pending after 5 seconds."
 
 def list_audio_devices() -> str:
     """Dynamically discovers and lists all audio playback sinks and capture sources."""
@@ -196,12 +201,12 @@ def list_audio_devices() -> str:
 
     if shutil.which("pactl"):
         try:
-            s_raw = subprocess.run(["pactl", "list", "sinks", "short"], capture_output=True, text=True).stdout
+            s_raw = subprocess.run(["pactl", "list", "sinks", "short"], capture_output=True, text=True, timeout=5).stdout
             for l in s_raw.splitlines():
                 p = l.split()
                 if len(p) >= 2:
                     sinks.append(p[1])
-            src_raw = subprocess.run(["pactl", "list", "sources", "short"], capture_output=True, text=True).stdout
+            src_raw = subprocess.run(["pactl", "list", "sources", "short"], capture_output=True, text=True, timeout=5).stdout
             for l in src_raw.splitlines():
                 p = l.split()
                 if len(p) >= 2 and not p[1].endswith(".monitor"):
@@ -217,6 +222,18 @@ def list_audio_devices() -> str:
 
     return "\n".join(out) if out else "No audio devices detected via PulseAudio/PipeWire."
 
+def _run_audio_cmd(argv: list[str]) -> str | None:
+    """Run an audio-control command with a bounded wait; return an error reply or None.
+
+    wpctl/pactl block on the PipeWire/Pulse socket: a wedged audio daemon must
+    never park the shared desktop-action lock these tools run under.
+    """
+    try:
+        subprocess.run(argv, check=False, timeout=5)
+        return None
+    except subprocess.TimeoutExpired:
+        return "The audio service did not respond within 5 seconds; the request may still be in progress."
+
 def volume_control(action: str, level: Optional[int] = None) -> str:
     """Controls volume and mute status for default sink or microphone."""
     act = (action or "up").strip().lower()
@@ -224,32 +241,32 @@ def volume_control(action: str, level: Optional[int] = None) -> str:
     if shutil.which("wpctl"):
         if act == "up":
             step = f"{level or 5}%+"
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step], check=False)
-            return "Volume increased."
+            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step])
+            return err or "Volume increased."
         elif act == "down":
             step = f"{level or 5}%-"
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step], check=False)
-            return "Volume decreased."
+            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step])
+            return err or "Volume decreased."
         elif act == "set" and level is not None:
             clamped = max(0, min(level, 100)) / 100.0
-            subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{clamped:.2f}"], check=False)
-            return f"Volume set to {level} percent."
+            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{clamped:.2f}"])
+            return err or f"Volume set to {level} percent."
         elif act in ["mute", "unmute", "toggle-mute"]:
-            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"], check=False)
-            return "Audio mute toggled."
+            err = _run_audio_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+            return err or "Audio mute toggled."
         elif act in ["mute-mic", "unmute-mic", "toggle-mic"]:
-            subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"], check=False)
-            return "Microphone mute toggled."
+            err = _run_audio_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+            return err or "Microphone mute toggled."
 
     elif shutil.which("pactl"):
         if act == "up":
-            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"], check=False)
-            return "Volume increased."
+            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"])
+            return err or "Volume increased."
         elif act == "down":
-            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"], check=False)
-            return "Volume decreased."
+            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"])
+            return err or "Volume decreased."
         elif act in ["mute", "unmute", "toggle-mute"]:
-            subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"], check=False)
-            return "Audio mute toggled."
+            err = _run_audio_cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+            return err or "Audio mute toggled."
 
     return "Audio volume control is not available on this system."
