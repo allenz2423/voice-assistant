@@ -4438,18 +4438,22 @@ class AdamBrain:
                     args = _bind_current_turn_snapshot_id(name, args, turn_snapshot_id)
                     normalized_args_by_idx[idx] = args
                 tool_span = new_span_id()
+                tool_def = next((tool for tool in available_tools if tool.name == name), None)
+                # The raw provider-supplied name is untrusted text (prompt-injected
+                # page content can steer tool-call names). Only names that resolve to
+                # a currently available tool may reach telemetry and the WebUI.
+                safe_tool_name = name if tool_def is not None else "unresolved"
                 if idx in parallel_spans:
                     tool_span = parallel_spans[idx]
                 else:
                     emit_event(
                         "tool.started", span_id=tool_span, component="tool", status="started",
-                        attributes={"tool_name": str(name)},
+                        attributes={"tool_name": str(safe_tool_name)},
                     )
 
                 origin = tc.get("_origin", "native")
                 duration_ms = 0
                 dispatched = None
-                tool_def = next((tool for tool in available_tools if tool.name == name), None)
                 validation_error = argument_errors_by_idx.get(idx)
                 if validation_error is None:
                     if tool_def is None:
@@ -4667,7 +4671,7 @@ class AdamBrain:
                     "tool.completed", span_id=tool_span, component="tool",
                     status="error" if tool_status in TOOL_RECOVERY_STATUSES else "ok",
                     attributes={
-                        "tool_name": str(name),
+                        "tool_name": str(safe_tool_name),
                         "outcome": str(tool_status),
                         "duration_ms": duration_ms,
                     },
