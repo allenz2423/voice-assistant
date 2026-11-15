@@ -666,3 +666,123 @@ def test_status_keeps_cpu_metrics_when_daemon_pid_is_unavailable(monkeypatch):
     status = system_telemetry.get_system_status()
     assert status.startswith("CPU has 2 logical cores with load average 0.10, 0.20, 0.30.")
     assert "PID" not in status
+
+
+def _slow_write_os(monkeypatch, our_path_str, delay_seconds=0.4, hang_seconds=0.0):
+    """Wrap os.open/os.write so only our telemetry fd is delayed."""
+    import os as real_os
+
+    state = {"fd": None}
+    original_open, original_write = real_os.open, real_os.write
+
+    def fake_open(path, flags, mode=0o777):
+        fd = original_open(path, flags, mode)
+        if str(path) == our_path_str:
+            state["fd"] = fd
+        return fd
+
+    def fake_write(fd, data):
+        if fd == state["fd"]:
+            if hang_seconds:
+                import time as _t
+                _t.sleep(hang_seconds)
+            else:
+                import time as _t
+                _t.sleep(delay_seconds)
+        return original_write(fd, data)
+
+    monkeypatch.setattr(real_os, "open", fake_open)
+    monkeypatch.setattr(real_os, "write", fake_write)
+    return state
+
+
+def test_event_writer_does_not_block_the_event_loop(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    from src.telemetry.events import EventWriter
+
+    path = tmp_path / "events.jsonl"
+    _slow_write_os(monkeypatch, str(path), delay_seconds=0.4)
+    writer = EventWriter(enabled=True, path=str(path))
+
+    async def exercise():
+        emit_seconds = []
+        for index in range(4):
+            start = time.monotonic()
+            writer.emit(f"turn.step.{index}", status="ok")
+            emit_seconds.append(time.monotonic() - start)
+        return sum(emit_seconds)
+
+    total_emit = asyncio.run(exercise())
+    assert total_emit < 0.2, f"event loop starved by telemetry I/O (emits took {total_emit:.2f}s)"
+    writer.flush(timeout=5.0)
+    lines = (tmp_path / "events.jsonl").read_text().splitlines()
+    assert len(lines) == 4
+
+
+def test_hanging_telemetry_writes_drop_instead_of_stalling_the_loop(tmp_path, monkeypatch):
+    """A wedged mount must never block the loop, and the backlog must be shed."""
+    import asyncio
+    import time
+    from src.telemetry.events import EventWriter
+
+    path = tmp_path / "events.jsonl"
+    _slow_write_os(monkeypatch, str(path), hang_seconds=2.0)
+    writer = EventWriter(enabled=True, path=str(path))
+
+    async def exercise():
+        worst_emit_seconds = 0.0
+        for index in range(12):
+            start = time.monotonic()
+            writer.emit(f"turn.step.{index}", status="ok")
+            worst_emit_seconds = max(worst_emit_seconds, time.monotonic() - start)
+            await asyncio.sleep(0.1)  # a spread-out turn, not a single burst
+        writer.flush(timeout=0.1)
+        return worst_emit_seconds
+
+    worst = asyncio.run(exercise())
+    assert worst < 0.1, f"emit blocked the event loop for {worst:.2f}s"
+    assert writer.dropped_events > 0, "a stalled sink was neither bounded nor counted"
+
+
+def test_event_writer_rotates_at_configured_size(tmp_path):
+    from src.telemetry.events import EventWriter
+
+    path = tmp_path / "events.jsonl"
+    writer = EventWriter(enabled=True, path=str(path), max_bytes=800, max_files=2)
+    for index in range(40):
+        writer.emit("turn.step", status="ok", attributes={"pad": "x" * 60})
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert "events.jsonl.1" in files, f"no rotation happened: {files}"
+    assert set(files) <= {"events.jsonl", "events.jsonl.1", "events.jsonl.2"}, files
+    assert not (tmp_path / "events.jsonl.3").exists()
+    for name in files:
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o600
+    total_lines = sum(len((tmp_path / n).read_text().splitlines()) for n in files)
+    assert total_lines < 40, "rotation did not discard the oldest events"
+
+
+def test_write_failure_reporting_recovers_after_reconfigure(tmp_path, monkeypatch, capsys):
+    import os as real_os
+    from src.telemetry.events import configure_telemetry
+
+    def fake_open(path, flags, mode=0o777):
+        raise OSError("synthetic mount failure")
+
+    monkeypatch.setattr(real_os, "open", fake_open)
+    first = configure_telemetry(SimpleNamespace(enabled=True, path=str(tmp_path / "events.jsonl")))
+    first.emit("turn.step", status="ok")
+    first.flush(timeout=2.0)
+    assert "Event write failed" in capsys.readouterr().err
+
+    monkeypatch.setattr(real_os, "open", lambda path, flags, mode=0o777: 9)
+    monkeypatch.setattr(real_os, "fchmod", lambda fd, mode: None)
+    monkeypatch.setattr(real_os, "write", lambda fd, data: len(data))
+    monkeypatch.setattr(real_os, "close", lambda fd: None)
+    second = configure_telemetry(SimpleNamespace(enabled=True, path=str(tmp_path / "events2.jsonl")))
+    second.emit("turn.step", status="ok")
+    second.flush(timeout=2.0)
+    monkeypatch.setattr(real_os, "open", fake_open)
+    second.emit("turn.step", status="ok")
+    second.flush(timeout=2.0)
+    assert "Event write failed" in capsys.readouterr().err

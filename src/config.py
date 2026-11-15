@@ -252,6 +252,8 @@ class ExecutionConfig(BaseModel):
 class TelemetryConfig(BaseModel):
     enabled: bool = False
     path: str = "~/.local/state/adam/telemetry/events.jsonl"
+    max_bytes: int = Field(default=5_000_000, ge=0)
+    max_files: int = Field(default=5, ge=1, le=20)
 
 DEFAULT_APPLICATION_ALIASES = {
     "discord": ["vesktop", "discord", "webcord", "armcord"],

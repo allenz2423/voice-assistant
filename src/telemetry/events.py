@@ -7,6 +7,8 @@ never valid attributes.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import contextvars
 from contextlib import contextmanager
 import json
@@ -29,7 +31,6 @@ _speech_role: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 _SPEECH_ROLES = frozenset({"acknowledgment", "progress", "final"})
 _writer_lock = threading.Lock()
 _writer: "EventWriter | None" = None
-_reported_write_failure = False
 _event_listeners: set[Callable[[dict[str, Any]], None]] = set()
 
 
@@ -130,12 +131,131 @@ def _safe_attributes(attributes: dict[str, Any] | None) -> dict[str, Any]:
 
 
 class EventWriter:
-    """Append schema-versioned event rows to a local JSONL file."""
+    """Append schema-versioned event rows to a local JSONL file.
 
-    def __init__(self, enabled: bool = False, path: str = "~/.local/state/adam/telemetry/events.jsonl"):
+    From inside an asyncio loop the file write is handed to the loop's default
+    executor (joined when ``asyncio.run`` exits), so a slow or wedged telemetry
+    mount — NFS hard mount, dead FUSE, pulled USB — cannot freeze the event
+    loop or the audio pipeline. In-flight writes are capped; overflow events
+    are dropped and counted. Off-loop callers (capture worker, CLI tools) keep
+    the synchronous read-after-emit behaviour.
+    """
+
+    def __init__(
+        self,
+        enabled: bool = False,
+        path: str = "~/.local/state/adam/telemetry/events.jsonl",
+        max_bytes: int = 5_000_000,
+        max_files: int = 5,
+    ):
         self.enabled = bool(enabled)
         self.path = Path(os.path.expandvars(os.path.expanduser(str(path))))
+        self.max_bytes = max(0, int(max_bytes))
+        self.max_files = max(1, int(max_files))
+        # _lock serializes file writes (held across I/O, executor threads only);
+        # _state_lock guards bookkeeping and is never held during I/O, so the
+        # event-loop path only ever takes the short lock.
         self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._queue: list[bytes] = []
+        self._queued_since = 0.0
+        self._drain_future: concurrent.futures.Future | None = None
+        self.dropped_events = 0
+        self._dropped_reported = False
+        self._failure_reported = False
+        self._last_failure_report_monotonic = 0.0
+
+    _MAX_QUEUED_WRITES = 128
+    _STALL_SECONDS = 0.5
+    _FAILURE_REPORT_INTERVAL_SECONDS = 60.0
+
+    def _drain(self) -> None:
+        """Write queued payloads FIFO; runs on the loop's default executor."""
+        while True:
+            with self._state_lock:
+                if not self._queue:
+                    self._drain_future = None
+                    return
+                batch = self._queue
+                self._queue = []
+            for payload in batch:
+                self._write(payload)
+
+    def flush(self, timeout: float = 5.0) -> None:
+        """Wait for queued writes; used at shutdown and by tests."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            with self._state_lock:
+                future = self._drain_future
+            if future is None:
+                return
+            try:
+                future.result(timeout=max(0.0, deadline - time.monotonic()))
+            except concurrent.futures.TimeoutError:
+                return
+            except Exception:
+                # The failure was already reported where the write ran.
+                pass
+
+    def _report_failure(self, exc: BaseException) -> None:
+        now = time.monotonic()
+        with self._state_lock:
+            if (
+                self._failure_reported
+                and now - self._last_failure_report_monotonic < self._FAILURE_REPORT_INTERVAL_SECONDS
+            ):
+                return
+            self._failure_reported = True
+            self._last_failure_report_monotonic = now
+        print(f"[Telemetry] Event write failed ({type(exc).__name__}).", file=sys.stderr, flush=True)
+
+    def _report_dropped_locked(self) -> None:
+        # Caller must hold self._state_lock (threading.Lock is not reentrant).
+        if self._dropped_reported:
+            return
+        self._dropped_reported = True
+        print("[Telemetry] Event sink stalled; dropping further queued events.", file=sys.stderr, flush=True)
+
+    def _rotate_if_needed(self) -> None:
+        if self.max_bytes <= 0:
+            return
+        try:
+            if self.path.stat().st_size < self.max_bytes:
+                return
+        except OSError:
+            return
+        oldest = self.path.with_name(f"{self.path.name}.{self.max_files}")
+        try:
+            oldest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        for index in range(self.max_files - 1, 0, -1):
+            source = self.path.with_name(f"{self.path.name}.{index}")
+            if source.exists():
+                source.replace(self.path.with_name(f"{self.path.name}.{index + 1}"))
+        try:
+            self.path.replace(self.path.with_name(f"{self.path.name}.1"))
+        except OSError:
+            pass
+
+    def _write(self, payload: bytes) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with self._lock:
+                self._rotate_if_needed()
+                descriptor = os.open(self.path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+                try:
+                    os.fchmod(descriptor, 0o600)
+                    remaining = memoryview(payload)
+                    while remaining:
+                        written = os.write(descriptor, remaining)
+                        if written <= 0:
+                            raise OSError("short JSONL event write")
+                        remaining = remaining[written:]
+                finally:
+                    os.close(descriptor)
+        except (OSError, TypeError, ValueError) as exc:
+            self._report_failure(exc)
 
     def emit(
         self,
@@ -170,27 +290,39 @@ class EventWriter:
         }
         try:
             encoded = json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with self._lock:
-                descriptor = os.open(self.path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
-                try:
-                    os.fchmod(descriptor, 0o600)
-                    remaining = memoryview((encoded + "\n").encode("utf-8"))
-                    while remaining:
-                        written = os.write(descriptor, remaining)
-                        if written <= 0:
-                            raise OSError("short JSONL event write")
-                        remaining = remaining[written:]
-                finally:
-                    os.close(descriptor)
-            return row
-        except (OSError, TypeError, ValueError) as exc:
-            global _reported_write_failure
-            with _writer_lock:
-                if not _reported_write_failure:
-                    print(f"[Telemetry] Event write failed ({type(exc).__name__}).", file=sys.stderr, flush=True)
-                    _reported_write_failure = True
+        except (TypeError, ValueError) as exc:
+            self._report_failure(exc)
             return None
+        payload = (encoded + "\n").encode("utf-8")
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            # A wedged mount must not freeze the event loop: hand the payload
+            # to one FIFO drain worker on the default executor (joined when
+            # asyncio.run exits) and shed only once that sink genuinely stalls
+            # or overflows — fast bursts are never dropped, file order holds.
+            with self._state_lock:
+                backlog_age = time.monotonic() - self._queued_since if self._queue else 0.0
+                if len(self._queue) >= self._MAX_QUEUED_WRITES or backlog_age > self._STALL_SECONDS:
+                    self.dropped_events += 1
+                    self._report_dropped_locked()
+                    return row
+                self._queue.append(payload)
+                spawn_inline = False
+                if self._drain_future is None:
+                    self._queued_since = time.monotonic()
+                    try:
+                        self._drain_future = loop.run_in_executor(None, self._drain)
+                    except RuntimeError:
+                        spawn_inline = True
+            if spawn_inline:
+                # Loop shutting down: drain inline so nothing is lost.
+                self._drain()
+            return row
+        self._write(payload)
+        return row
 
 
 def configure_telemetry(config) -> EventWriter:
@@ -199,6 +331,8 @@ def configure_telemetry(config) -> EventWriter:
     _writer = EventWriter(
         enabled=getattr(config, "enabled", False),
         path=getattr(config, "path", "~/.local/state/adam/telemetry/events.jsonl"),
+        max_bytes=getattr(config, "max_bytes", 5_000_000),
+        max_files=getattr(config, "max_files", 5),
     )
     return _writer
 

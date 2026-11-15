@@ -170,6 +170,8 @@ execution:
 telemetry:
   enabled: false # Optional JSONL runtime event logging for latency and token telemetry
   path: "~/.local/state/adam/telemetry/events.jsonl"
+  max_bytes: 5000000 # Rotate the log at this size; 0 disables rotation
+  max_files: 5 # Rotated generations to keep (events.jsonl.1 .. .N)
 
 # Desktop application & window aliases (user-customizable)
 desktop:
