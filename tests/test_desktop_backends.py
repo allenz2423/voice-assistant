@@ -589,3 +589,49 @@ def test_hyprland_screenshot_fails_fast_when_focused_monitor_is_off(monkeypatch)
     with pytest.raises(RuntimeError, match=r"powered off \(DPMS\)"):
         HyprlandBackend().capture_screenshot()
     assert not any(command[0] == "grim" for command in calls)
+
+
+@pytest.mark.parametrize(
+    "backend_cls,expect",
+    [
+        (HyprlandBackend, "Closed processes matching 'stuckapp'."),
+        (SwayBackend, "Closed processes matching 'stuckapp'."),
+        (I3Backend, "Closed processes matching 'stuckapp'."),
+        (NiriBackend, "Closed processes matching 'stuckapp'."),
+        (KdePlasmaBackend, "Closed processes matching 'stuckapp'."),
+        (GnomeBackend, "Closed processes matching 'stuckapp'."),
+        (CosmicBackend, "Closed processes matching 'stuckapp'."),
+        (GenericDesktopBackend, "Closed processes matching 'stuckapp'."),
+    ],
+)
+def test_close_application_pkill_fallback_is_bounded(backend_cls, expect, monkeypatch):
+    # close_application dispatches under the shared _DESKTOP_ACTION_LOCK
+    # (brain.py:5706). pkill scans every /proc/<pid>, so one wedged process
+    # blocks it forever and starves every desktop tool. Every backend must cap
+    # the pkill fallback with a timeout and must still return a message.
+    import subprocess as sp
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        if command[0] == "pkill":
+            raise sp.TimeoutExpired(cmd=command[0], timeout=kwargs.get("timeout"))
+        # Compositor helpers all miss so the pkill fallback runs.
+        return MagicMock(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    # wmctrl's "closed window" branch returns without checking exit status, so
+    # deny it to force every backend down the pkill fallback path.
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: None if cmd == "wmctrl" else f"/usr/bin/{cmd}")
+    monkeypatch.setattr(desktop, "_hyprland_dispatch", lambda *a, **k: MagicMock(returncode=1, stdout="", stderr=""))
+
+    result = backend_cls().close_application("stuckapp")
+    assert result == expect
+
+    pkills = [(c, k) for c, k in calls if c[0] == "pkill"]
+    assert pkills, "no pkill fallback ran"
+    for command, kwargs in pkills:
+        assert command[:2] == ["pkill", "-f"]
+        assert kwargs.get("timeout"), f"{backend_cls.__name__} pkill had no timeout"
