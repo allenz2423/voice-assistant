@@ -48,15 +48,23 @@ def _ensure_waynote_running() -> None:
     if not executable:
         return
 
-    # Check if waynote is already running
+    # Check if waynote is already running. Bounded: this helper runs under the
+    # shared desktop-action lock (_run_desktop_action), so an unbounded pgrep
+    # stalled on wedged procfs would park that lock and starve desktop tools.
     try:
-        res = subprocess.run(["pgrep", "-x", "waynote"], capture_output=True, check=False)
-        if res.returncode == 0:
-            # Tell existing instance to sync / show notes
-            subprocess.run([executable, "show-all"], capture_output=True, check=False, timeout=3)
-            return
+        res = subprocess.run(["pgrep", "-x", "waynote"], capture_output=True, check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        # Unknown state: spawning a second renderer would draw duplicate notes.
+        return
     except Exception:
-        pass
+        res = None
+    if res is not None and res.returncode == 0:
+        # Tell existing instance to sync / show notes
+        try:
+            subprocess.run([executable, "show-all"], capture_output=True, check=False, timeout=3)
+        except Exception:
+            pass
+        return
 
     # Launch detached waynote instance
     try:

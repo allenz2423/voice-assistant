@@ -125,3 +125,35 @@ def test_manage_waynote_dispatch(monkeypatch):
         mock_run.assert_called_once()
         args = mock_run.call_args[0][0]
         assert args == ["/usr/bin/waynote", "toggle"]
+
+
+def test_ensure_waynote_running_bounds_pgrep_and_does_not_double_spawn():
+    # _ensure_waynote_running runs under the shared desktop-action lock; a hung
+    # pgrep must not park the lock, and its unknown state must NOT spawn a
+    # second renderer (duplicate sticky notes).
+    import subprocess as sp
+    from src.tools.waynote import _ensure_waynote_running
+
+    calls = []
+
+    def hung_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        raise sp.TimeoutExpired(cmd=argv[0], timeout=kwargs.get("timeout"))
+
+    with patch("shutil.which", lambda cmd: "/usr/bin/waynote"), \
+         patch("subprocess.run", hung_run), \
+         patch("subprocess.Popen", side_effect=AssertionError("spawned duplicate waynote")):
+        _ensure_waynote_running()  # must not raise, must not spawn
+
+    assert calls and calls[-1][0] == ["pgrep", "-x", "waynote"]
+    assert calls[-1][1].get("timeout"), "pgrep probe had no timeout"
+
+    # Running instance: show-all is bounded too.
+    calls.clear()
+    with patch("shutil.which", lambda cmd: "/usr/bin/waynote"), \
+         patch("subprocess.run", lambda argv, **k: calls.append((argv, k)) or MagicMock(returncode=0)), \
+         patch("subprocess.Popen", side_effect=AssertionError("spawned duplicate waynote")):
+        _ensure_waynote_running()
+
+    assert [argv for argv, _ in calls] == [["pgrep", "-x", "waynote"], ["/usr/bin/waynote", "show-all"]]
+    assert all(kwargs.get("timeout") for _, kwargs in calls)
