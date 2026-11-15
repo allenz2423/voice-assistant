@@ -170,7 +170,13 @@ class IdeaRouter:
             score=best.score,
             runner_up_score=runner_up,
             margin=margin,
-            accepted=True,
+            # MemoryManager.search() already drops clearly unrelated records;
+            # this second gate mirrors match(): require an absolute score and a
+            # runner-up margin so an ambiguous near-tie is never auto-accepted.
+            accepted=(
+                best.score >= MEMORY_MATCH_THRESHOLD
+                and margin >= MEMORY_MATCH_MARGIN
+            ),
         )
 
     @staticmethod

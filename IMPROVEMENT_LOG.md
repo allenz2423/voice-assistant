@@ -5,6 +5,8 @@ Loop state for the auto-improve branch. One focused fix per iteration.
 ## Backlog
 
 (verified candidates pending next iterations)
+- `sidecar/server.py` `handle_auth_session` stores the **raw auth token** verbatim as the `adam_webui_ws_auth` cookie (HttpOnly, path=/api/ws, 1h). Works, but the cookie value is the bearer secret itself — any cookie leak (e.g. a backup of the browser profile) discloses the API token. Candidate: derive a session value (HMAC of token+expiry) instead. Needs a decision; loopback-default mitigates.
+- `src/intent/idea_router.py` `match_memory` always returned `accepted=True`; module constants `MEMORY_MATCH_THRESHOLD=0.72`/`MEMORY_MATCH_MARGIN=0.08` were defined but never applied. Fixed (gate wired, mirrors `match()`); zero callers today (dead-but-public API), so low impact.
 - (closed, not a bug) `src/main.py:2172-2176` barge-in answers during AWAITING_CONFIRMATION: `src/tts/streaming.py:629-649` already runs the speaker verifier on the barge snippet before `pending_barge_in_text` is set, so unverified speech never reaches the confirmation branch.
 
 ## Done

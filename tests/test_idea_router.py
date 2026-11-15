@@ -50,6 +50,44 @@ def test_idea_router_ignores_empty_input(tmp_path):
     assert router.match(" \n ") is None
 
 
+def test_match_memory_requires_threshold_and_margin(tmp_path):
+    # The module constants MEMORY_MATCH_THRESHOLD/MEMORY_MATCH_MARGIN exist
+    # precisely for this gate; accepted must not be a constant True.
+    from src.intent import idea_router
+
+    class _Row:
+        def __init__(self, score):
+            self.id = "m1"
+            self.text = "stored memory"
+            self.score = score
+
+    class _Mgr:
+        def __init__(self, best, runner):
+            self.rows = [_Row(best), _Row(runner)]
+
+        def search(self, query, limit=2):
+            return self.rows[:limit]
+
+    router = IdeaRouter(ideas_path=tmp_path / "not-loaded.json")
+    router._memory_manager = _Mgr(0.85, 0.50)
+    confident = router.match_memory("what did I save")
+    assert confident is not None
+    assert confident.accepted
+    assert confident.score == 0.85
+
+    # Below the score threshold: strong margin still must not accept.
+    router._memory_manager = _Mgr(0.60, 0.10)
+    weak = router.match_memory("something vague")
+    assert weak is not None
+    assert not weak.accepted
+
+    # Above threshold but a near-tie runner-up: ambiguous, must not accept.
+    router._memory_manager = _Mgr(0.80, 0.80 - idea_router.MEMORY_MATCH_MARGIN + 0.01)
+    tied = router.match_memory("which one")
+    assert tied is not None
+    assert not tied.accepted
+
+
 def test_phrase_corpus_has_two_thousand_labeled_phrases():
     path = Path(__file__).parent / "data" / "idea_router_phrases_2000.jsonl"
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
