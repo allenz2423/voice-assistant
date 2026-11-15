@@ -295,7 +295,19 @@ async def test_transcode_specific_pattern_without_match_does_not_plan_every_vide
         assert "No video files matching" in result
         assert "nonexistent_show" in assistant.tts.spoken[-1]
 
-        # 2. A matching specific pattern plans only its matches.
+        # 2. A matching specific pattern plans only its matches. Glob segments
+        # ('*tensei*slime*' in the tool schema example) must match in order;
+        # interior '*' used to be literal and matched nothing.
+        (downloads / "Tensei Shitara Slime - S01.mkv").write_text("x")
+        result = await assistant._handle_transcode("*tensei*slime*", "av1")
+        assert len(prompts) == 1
+        planned = [Path(f).name for f in prompts[-1][0]["files"]]
+        assert planned == ["Tensei Shitara Slime - S01.mkv"]
+        prompts.clear()
+        result = await assistant._handle_transcode("*slime*tensei*", "av1")
+        assert prompts == []  # segments out of order: no match
+        assert "No video files matching" in result
+
         result = await assistant._handle_transcode("*b.mkv*", "av1")
         assert len(prompts) == 1
         planned = [Path(f).name for f in prompts[-1][0]["files"]]
@@ -307,7 +319,7 @@ async def test_transcode_specific_pattern_without_match_does_not_plan_every_vide
         result = await assistant._handle_transcode("*", "av1")
         assert len(prompts) == 1
         planned = sorted(Path(f).name for f in prompts[-1][0]["files"])
-        assert planned == ["a.mkv", "b.mkv", "c.mp4"]
+        assert planned == ["Tensei Shitara Slime - S01.mkv", "a.mkv", "b.mkv", "c.mp4"]
 
 
 @pytest.mark.asyncio

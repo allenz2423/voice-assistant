@@ -5964,19 +5964,37 @@ class AdamBrain:
 
         return f"Unknown tool: {name}"
 
+    @staticmethod
+    def _segments_in_name(name: str, segments: list[str]) -> bool:
+        """True when every segment occurs in order (a '*'-glob substring match)."""
+        cursor = 0
+        for segment in segments:
+            cursor = name.find(segment, cursor)
+            if cursor < 0:
+                return False
+            cursor += len(segment)
+        return True
+
     async def _handle_transcode(self, pattern: str, target_codec: str) -> str:
         """Handles video transcode requests, file matching, and background spawning."""
         downloads = Path(self.config.execution.downloads_dir).expanduser()
-        clean_pat = pattern.strip("*").lower()
+        # The tool schema advertises glob patterns ('*slime*tensei*'). Match
+        # every non-empty '*'-delimited segment in order so both a plain
+        # substring and that glob form work; interior '*' used to be literal,
+        # which silently matched nothing.
+        segments = [segment for segment in str(pattern or "").lower().split("*") if segment]
         matches = []
-        if clean_pat:
-            matches = [p for p in downloads.rglob("*") if p.is_file() and clean_pat in p.name.lower()]
+        if segments:
+            matches = [
+                p for p in downloads.rglob("*")
+                if p.is_file() and self._segments_in_name(p.name.lower(), segments)
+            ]
 
         # Only an empty/'*' pattern means "all videos". A specific pattern that
         # matched nothing must NOT fall back to every video in Downloads: that
         # silently planned unrelated files behind a confirmation prompt that
         # falsely claimed they matched the pattern.
-        if not clean_pat:
+        if not segments:
             for ext in [".mkv", ".mp4", ".avi", ".webm"]:
                 matches.extend([p for p in downloads.rglob("*") if p.is_file() and p.suffix.lower() == ext])
 
