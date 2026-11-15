@@ -236,6 +236,30 @@ def test_manage_service():
     assert isinstance(res, str)
     assert "service" in res.lower() or "adam" in res.lower()
 
+
+def test_manage_service_survives_hung_systemctl(monkeypatch):
+    # systemctl start/stop/restart block until the unit job finishes; a wedged
+    # ExecStop must not park the tool worker forever with no timeout.
+    import subprocess as sp
+
+    from src.tools.dev_sys import manage_service
+
+    calls: list[tuple] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if argv[2] == "is-active":
+            return sp.CompletedProcess(argv, 3, "inactive\n", "")
+        raise sp.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    monkeypatch.setattr("src.tools.dev_sys.subprocess.run", fake_run)
+    monkeypatch.setattr("src.tools.dev_sys.shutil.which", lambda name: "/usr/bin/systemctl")
+
+    res = manage_service("restart", "adam")
+    assert isinstance(res, str) and "restart" in res
+    # Every systemctl call in the path must carry a timeout.
+    assert calls and all(kwargs.get("timeout") is not None for _, kwargs in calls)
+
 def test_git_repo_status():
     from src.tools.dev_sys import git_repo_status
     res = git_repo_status()

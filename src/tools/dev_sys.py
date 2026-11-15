@@ -45,24 +45,40 @@ def manage_service(action: str, service_name: str) -> str:
     if not shutil.which("systemctl"):
         return "systemctl is not available on this system."
 
+    # is-active is a quick query; start/stop/restart block until the unit's job
+    # finishes (a wedged ExecStop or a polkit prompt can hang them forever and
+    # would park the desktop tool worker), so cap those calls with a timeout.
+    # systemctl leaves the job running server-side; it just stops blocking us.
     # Try user service first
-    res_user = subprocess.run(["systemctl", "--user", "is-active", svc], capture_output=True, text=True)
+    try:
+        res_user = subprocess.run(["systemctl", "--user", "is-active", svc], capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        return f"Could not check user service '{svc}': systemctl did not answer within 5s."
     if res_user.returncode in [0, 3]:  # Active or inactive user service
         if act == "status":
             st = res_user.stdout.strip()
             return f"User service '{svc}' is currently {st}."
         elif act in ["restart", "start", "stop"]:
-            subprocess.run(["systemctl", "--user", act, svc], check=False)
+            try:
+                subprocess.run(["systemctl", "--user", act, svc], check=False, timeout=30)
+            except subprocess.TimeoutExpired:
+                return f"'{act}' on user service '{svc}' is still running after 30s; the request was left in place."
             return f"Executed '{act}' on user service '{svc}'."
 
     # Try system service
-    res_sys = subprocess.run(["systemctl", "is-active", svc], capture_output=True, text=True)
+    try:
+        res_sys = subprocess.run(["systemctl", "is-active", svc], capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        return f"Could not check system service '{svc}': systemctl did not answer within 5s."
     if act == "status":
         st = res_sys.stdout.strip()
         return f"System service '{svc}' is currently {st}."
     elif act in ["restart", "start", "stop"]:
         # If restarting a system service, report status or note sudo
-        proc = subprocess.run(["systemctl", act, svc], capture_output=True, text=True)
+        try:
+            proc = subprocess.run(["systemctl", act, svc], capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return f"'{act}' on system service '{svc}' is still running after 30s; the request may need root privileges."
         if proc.returncode == 0:
             return f"Successfully executed '{act}' on system service '{svc}'."
         return f"Could not {act} system service '{svc}' (may require root privileges): {proc.stderr.strip()}"
