@@ -54,13 +54,19 @@ class HardenedJobSupervisor:
             "--die-with-parent",                                    # Kills sandbox if Adam exits
         ] + self._get_gpu_device_args() + ["--"] + raw_cmd
 
-        proc = await asyncio.create_subprocess_exec(
-            *bwrap_cmd,
-            stdout=out_fp,
-            stderr=asyncio.subprocess.STDOUT,
-            stdin=asyncio.subprocess.DEVNULL,
-            start_new_session=True
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *bwrap_cmd,
+                stdout=out_fp,
+                stderr=asyncio.subprocess.STDOUT,
+                stdin=asyncio.subprocess.DEVNULL,
+                start_new_session=True
+            )
+        except BaseException:
+            # bwrap missing or spawn failure: don't leak the log fd and fd
+            # exhaustion over repeated failed starts.
+            await asyncio.to_thread(out_fp.close)
+            raise
 
         self.active_jobs[job_id] = {
             "proc": proc,

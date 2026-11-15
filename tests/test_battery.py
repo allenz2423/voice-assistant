@@ -457,6 +457,33 @@ async def test_job_supervisor_start_and_cleanup():
         assert "test_sleep" not in supervisor.active_jobs
 
 
+@pytest.mark.asyncio
+async def test_job_supervisor_closes_log_file_when_spawn_fails(monkeypatch, tmp_path):
+    """A failed bwrap spawn must not leak the opened log fd."""
+    supervisor = HardenedJobSupervisor(
+        log_dir=str(tmp_path), workspace=str(tmp_path), downloads=str(tmp_path)
+    )
+    opened = []
+    real_open = open
+
+    def spy_open(path, mode="r", **kwargs):
+        handle = real_open(path, mode, **kwargs)
+        opened.append(handle)
+        return handle
+
+    async def fake_exec(*args, **kwargs):
+        raise FileNotFoundError(2, "bwrap not installed")
+
+    monkeypatch.setattr("builtins.open", spy_open)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    try:
+        await supervisor.start_sandboxed_job("leaky", ["echo", "hi"])
+    except FileNotFoundError:
+        pass
+    assert len(opened) == 1
+    assert opened[0].closed, "log file handle leaked after failed spawn"
+
+
 # ==============================================================================
 # 10. CONFIRMATION WATCHDOG EXPIRY TESTS
 # ==============================================================================
