@@ -526,6 +526,30 @@ async def test_unbounded_search_guard_covers_absolute_home_forms():
     assert "Unbounded filesystem searches" not in allowed
 
 
+@pytest.mark.asyncio
+async def test_browser_profile_guard_covers_firefox_and_password_stores():
+    """The browser-profile privacy guard must cover Firefox's profile tree and
+    the password stores, not only Chromium paths and history/cookie files."""
+    cfg = load_config()
+    brain = AdamBrain(cfg, None, None, None, None)
+
+    blocked = [
+        "cat ~/.mozilla/firefox/prof/logins.json",
+        "cat ~/.mozilla/firefox/prof/key4.db",
+        "cat /home/other/.mozilla/firefox/prof/logins.json",
+        'sqlite3 "Default/Login Data" .dump',
+    ]
+    for command in blocked:
+        result = await brain._execute_tool("run_bash_command", {"command": command})
+        assert "forbidden for privacy" in result, f"{command!r} was not refused: {result!r}"
+
+    # Unrelated config paths keep working.
+    allowed = await brain._execute_tool(
+        "run_bash_command", {"command": "cat ~/.config/gtk-3.0/settings.ini"}
+    )
+    assert "forbidden for privacy" not in allowed
+
+
 # ==============================================================================
 # 6. SPEAKER ECHO DETECTION TESTS
 # ==============================================================================

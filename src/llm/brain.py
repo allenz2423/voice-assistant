@@ -5563,8 +5563,19 @@ class AdamBrain:
             if re.search(r"(?:^|[;&|\s])(grim|slurp|scrot|maim)\b", cmd) or re.search(r"(?:^\s*|[;&|]\s*)import\s+", cmd):
                 return "Error: Shell screenshot commands cannot be executed through run_bash_command. Use capture_screenshot or observe_desktop within focused-window scope."
 
-            # Guard against browser profile / history database inspection
-            if re.search(r"(\.config/(?:microsoft-edge|google-chrome|chromium|BraveSoftware)|places\.sqlite|History|Cookies|Web Data)\b", cmd, re.IGNORECASE):
+            # Guard against browser profile / history / cookie / password-store
+            # inspection. Covers both profile layouts (Chromium-family under
+            # ~/.config/<browser>, Firefox under ~/.mozilla) and each layout's
+            # login, cookie, and history stores.
+            if re.search(
+                r"(\.config/(?:microsoft-edge|google-chrome|chromium|BraveSoftware|brave|vivaldi|opera)"
+                r"|\.mozilla(?=[/\"'\s]|$)"
+                r"|places\.sqlite|cookies\.sqlite|login data|logins\.json"
+                r"|key3\.db|key4\.db|cert9\.db"
+                r"|History|Cookies|Web Data)\b",
+                cmd,
+                re.IGNORECASE,
+            ):
                 return "Error: Inspecting browser user profiles, history databases, or cookies via shell is forbidden for privacy."
 
             # Guard against unbounded root / home filesystem searches
