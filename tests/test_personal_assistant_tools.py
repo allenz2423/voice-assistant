@@ -187,6 +187,16 @@ def test_calculate_math():
     assert "4" in calculate_math("sqrt(16)")
     assert "15" in calculate_math("10% of 150")
 
+def test_calculate_math_keeps_hex_literals_despite_x_rewrite():
+    # The spoken-multiplication rewrite ("2x + 3" -> "2* + 3") must not corrupt
+    # hex literals: 0x10 used to silently become 0*10 and answer 1.
+    from src.tools.math_calc import calculate_math
+
+    assert "17" in calculate_math("0x10 + 1")
+    assert "255" in calculate_math("0xFF")
+    assert "6" in calculate_math("2x + 3")
+
+
 def test_calculate_math_rejects_exponent_bombs():
     import subprocess
     import sys

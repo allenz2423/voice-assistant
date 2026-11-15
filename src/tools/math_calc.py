@@ -100,7 +100,17 @@ def calculate_math(expression: str) -> str:
         return f"{val} gigabytes is equal to {val * 1024:.0f} megabytes."
 
     # 2. General safe AST math evaluation
-    clean_expr = expr.replace("^", "**").replace("x", "*")
+    # Protect hex literals (0x10) from the spoken-multiplication rewrite, or
+    # "0x10 + 1" would silently evaluate 0*10+1 and confidently answer 1.
+    hex_literals: list[str] = []
+
+    def _stash_hex(match: re.Match) -> str:
+        hex_literals.append(match.group(0))
+        return f"\x00{len(hex_literals) - 1}\x00"
+
+    clean_expr = re.sub(r"\b0[xX][0-9a-fA-F]+\b", _stash_hex, expr)
+    clean_expr = clean_expr.replace("^", "**").replace("x", "*")
+    clean_expr = re.sub(r"\x00(\d+)\x00", lambda m: hex_literals[int(m.group(1))], clean_expr)
     try:
         parsed = ast.parse(clean_expr, mode="eval")
         result = _eval_node(parsed.body)
