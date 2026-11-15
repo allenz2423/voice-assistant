@@ -222,6 +222,15 @@ async def test_execute_confirmed_command_power_and_tools():
     assert len(tts.spoken) == 1
     assert "Kill terminal completed." in tts.spoken[0]
 
+    # 3. Explicitly quoted empty argument value: action="" must parse as ""
+    # (the old falsy-or chain produced None and crashed on v.lower()).
+    executed_tools.clear()
+    tts.spoken.clear()
+    await assistant._execute_confirmed_command(
+        'control_media_app app=firefox action=""', "Control media"
+    )
+    assert executed_tools[0] == ("control_media_app", {"app": "firefox", "action": ""})
+
 
 
 # ==============================================================================

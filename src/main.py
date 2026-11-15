@@ -1167,7 +1167,10 @@ class AdamDaemon:
             if not args:
                 for match in re.finditer(r'(\w+)=(?:"([^"]*)"|\'([^\']*)\'|(\S+))', cmd):
                     k = match.group(1)
-                    v = match.group(2) or match.group(3) or match.group(4)
+                    # An explicitly quoted empty value (action="") is valid: pick the
+                    # first group that matched instead of a falsy-or chain, which
+                    # turned "" into None and crashed on v.lower().
+                    v = next((g for g in match.group(2, 3, 4) if g is not None), "")
                     if v.lower() == "true":
                         v = True
                     elif v.lower() == "false":
