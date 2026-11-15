@@ -321,6 +321,19 @@ async def test_transcode_specific_pattern_without_match_does_not_plan_every_vide
         planned = sorted(Path(f).name for f in prompts[-1][0]["files"])
         assert planned == ["Tensei Shitara Slime - S01.mkv", "a.mkv", "b.mkv", "c.mp4"]
 
+        # 4. The schema also advertises "or full path": an absolute path to an
+        # existing file must plan that file (it can never match a bare name).
+        prompts.clear()
+        result = await assistant._handle_transcode(str(downloads / "a.mkv"), "av1")
+        assert len(prompts) == 1
+        assert [str(f) for f in prompts[-1][0]["files"]] == [str(downloads / "a.mkv")]
+
+        # 4b. A full path that does not exist reports nothing, plans nothing.
+        prompts.clear()
+        result = await assistant._handle_transcode(str(downloads / "missing.mkv"), "av1")
+        assert prompts == []
+        assert "No video files matching" in result
+
 
 @pytest.mark.asyncio
 async def test_confirmed_batch_transcode_starts_every_confirmed_file():

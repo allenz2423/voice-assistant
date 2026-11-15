@@ -5984,7 +5984,18 @@ class AdamBrain:
         # which silently matched nothing.
         segments = [segment for segment in str(pattern or "").lower().split("*") if segment]
         matches = []
-        if segments:
+        # The schema also advertises a full path: honour it when the path
+        # names an existing file (it can never match a bare filename below).
+        expanded = Path(os.path.expandvars(os.path.expanduser(str(pattern or ""))))
+        if (
+            not segments
+            or (os.path.isabs(expanded) and expanded.is_file())
+            or any("/" in segment for segment in segments)
+        ):
+            candidate = expanded if expanded.is_absolute() else downloads / expanded
+            if candidate.is_file():
+                matches = [candidate]
+        if not matches and segments:
             matches = [
                 p for p in downloads.rglob("*")
                 if p.is_file() and self._segments_in_name(p.name.lower(), segments)
