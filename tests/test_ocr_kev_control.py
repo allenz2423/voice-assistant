@@ -568,3 +568,80 @@ def test_visual_inspection_uses_full_screen_ocr_reader_when_available():
     assert calls["read"] == 1
     assert calls["read_zoomed_band"] == 0
     assert "Latest Deposit: $1,250" in res.message
+
+
+def test_desktop_agent_stops_dispatching_actions_when_cancelled():
+    """A barge-in must stop the loop at the next action boundary."""
+    import threading
+
+    region = OCRRegion("O1", "Open panel", 0.9, 10, 20, 120, 50)
+
+    class Controller:
+        max_text_length = 1000
+        snapshot_id = "s1"
+        _ocr_state = "Open panel"
+        _ocr_regions = [region]
+
+        def __init__(self, cancel_event):
+            self.cancel_event = cancel_event
+            self.actions = []
+
+        def run(self, **kwargs):
+            self.actions.append(kwargs["action"])
+            # Simulate the user interrupting while the second action is in flight.
+            if len([a for a in self.actions if a == "click"]) == 2:
+                self.cancel_event.set()
+            return type("Result", (), {"message": "Fresh OCR"})()
+
+    class Decisions:
+        def decide_next(self, *_args):
+            return KevActionDecision("CLICK", region, 0.7, "Jev selected CLICK.")
+
+        def check_goal_done(self, *_args):
+            return False, "Jev completion check: NO."
+
+    cancel_event = threading.Event()
+    controller = Controller(cancel_event)
+    response = KevComputerAgent(controller, Decisions()).run(
+        "Open the panel", max_steps=6, cancel_event=cancel_event
+    )
+
+    assert [a for a in controller.actions if a == "click"] == ["click", "click"]
+    assert "DESKTOP_TASK_STATUS: INTERRUPTED" in response
+
+
+def _jev_opener(payload_json):
+    def opener(request, timeout):
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return payload_json.encode("utf-8")
+        return Response()
+    return opener
+
+
+def test_jev_malformed_confidence_degrades_instead_of_raising():
+    """The alpha endpoint is third-party JSON; a garbage confidence must not raise."""
+    region = OCRRegion("O1", "Open settings", 0.9, 10, 20, 120, 50)
+    client = KevDecisionClient(opener=_jev_opener(json.dumps({
+        "answers": {
+            "operation": {"choice": "CLICK", "confidence": "high"},
+            "target": {"choice": "O1", "confidence": ["0.9"]},
+        }
+    })))
+    decision = client.decide_next("Open settings", "Open settings", [region])
+    assert decision.operation == "BLOCKED"
+    assert decision.region is None
+    assert "confidence" in decision.message.lower() or "low" in decision.message.lower()
+
+    client2 = KevDecisionClient(opener=_jev_opener(json.dumps({
+        "answers": {"target": {"choice": "O1", "confidence": "high"}}
+    })))
+    picked, message = client2.choose_ocr_target("Open settings", "Open settings", [region])
+    assert picked is None
+    assert "confidence" in message.lower() or "low" in message.lower()

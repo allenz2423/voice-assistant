@@ -5480,12 +5480,19 @@ class AdamBrain:
         elif name == "desktop_task":
             if self.desktop_computer_agent is None:
                 return "Jev desktop tasks are disabled or unavailable in config.yaml."
-            return await asyncio.to_thread(
+            cancel_event = threading.Event()
+            worker = asyncio.create_task(asyncio.to_thread(
                 self.desktop_computer_agent.run,
                 args.get("goal", ""),
                 args.get("text_to_enter", ""),
                 args.get("max_steps"),
-            )
+                cancel_event,
+            ))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cancel_event.set()
+                raise
 
         elif name == "run_bash_command":
             if getattr(self, "_last_visual_capture_failure", None) is not None:

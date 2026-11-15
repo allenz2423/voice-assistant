@@ -160,3 +160,46 @@ def test_controller_input_shares_the_desktop_action_lock():
     for thread in threads:
         thread.join(timeout=5)
     assert order == ["helper-end", "controller-start"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_desktop_task_stops_its_worker_thread(monkeypatch):
+    """`desktop_task` runs many actions; cancelling the await must stop the thread."""
+    region = SimpleNamespace(ref="O1", text="Open panel")
+
+    class Agent:
+        # Bounded so a missing cancellation channel still lets the thread exit.
+        limit = 300
+
+        def __init__(self):
+            self.cancel_event = None
+            self.started = threading.Event()
+            self.actions = 0
+
+        def run(self, goal, text_to_enter="", max_steps=None, cancel_event=None):
+            self.cancel_event = cancel_event
+            self.started.set()
+            while self.actions < self.limit and (cancel_event is None or not cancel_event.is_set()):
+                self.actions += 1
+                time.sleep(0.01)
+            return f"stopped after {self.actions} actions"
+
+    agent = Agent()
+    brain = _brain()
+    brain.desktop_computer_agent = agent
+    brain._pending_screenshot = None
+
+    task = asyncio.create_task(brain._execute_tool("desktop_task", {"goal": "Open the panel"}))
+    await asyncio.to_thread(agent.started.wait)  # Worker thread is inside the loop.
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and not (agent.cancel_event and agent.cancel_event.is_set()):
+        await asyncio.sleep(0.01)
+    assert agent.cancel_event is not None, "brain passed no cancellation channel to desktop_task"
+    assert agent.cancel_event.is_set(), "cancelling the await left the desktop_task thread running"
+    actions_after_cancel = agent.actions
+    time.sleep(0.05)
+    assert agent.actions - actions_after_cancel <= 1, "worker kept dispatching after cancellation"

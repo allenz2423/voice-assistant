@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 
 from src.tools.computer_control import ComputerController
@@ -38,7 +39,13 @@ class DesktopComputerAgent:
         self.repeat_limit = max(1, min(int(repeat_limit), 4))
         self.wait_seconds = min(max(float(wait_seconds), 0.1), 3.0)
 
-    def run(self, goal: str, text_to_enter: str = "", max_steps: int | None = None) -> str:
+    def run(
+        self,
+        goal: str,
+        text_to_enter: str = "",
+        max_steps: int | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> str:
         goal = " ".join((goal or "").split())
         if not goal:
             return "Desktop task needs a goal."
@@ -56,6 +63,12 @@ class DesktopComputerAgent:
         repeated: dict[tuple[str, str], int] = {}
         status = "INCOMPLETE"
         for step in range(1, max_steps + 1):
+            # A cancelled await does not stop this worker thread, so the caller
+            # hands us a cancel event and we stop at the next action boundary.
+            if cancel_event is not None and cancel_event.is_set():
+                status = "INTERRUPTED"
+                trace.append("Stopped because the user interrupted the task.")
+                break
             decision = self.decisions.decide_next(
                 goal,
                 self.controller._ocr_state,
@@ -94,6 +107,10 @@ class DesktopComputerAgent:
                     ocr_region_ref=region.ref,
                 )
                 trace.append(_compact_ocr_output(result.message))
+                if operation == "TYPE_TEXT" and cancel_event is not None and cancel_event.is_set():
+                    status = "INTERRUPTED"
+                    trace.append("Stopped before typing because the user interrupted the task.")
+                    break
                 if operation == "TYPE_TEXT":
                     exact_text = text_to_enter
                     text_to_enter = ""  # Never autonomously repeat user-supplied text.
@@ -115,6 +132,11 @@ class DesktopComputerAgent:
                 time.sleep(self.wait_seconds)
                 result = self.controller.run(action="inspect", snapshot_id=self.controller.snapshot_id)
                 trace.append(_compact_ocr_output(result.message))
+
+            if cancel_event is not None and cancel_event.is_set():
+                status = "INTERRUPTED"
+                trace.append("Stopped because the user interrupted the task.")
+                break
 
             done, completion_message = self.decisions.check_goal_done(
                 goal,
