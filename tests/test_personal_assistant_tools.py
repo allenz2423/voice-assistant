@@ -196,6 +196,48 @@ def test_manage_clipboard():
     assert isinstance(res, str)
     assert len(res) > 0
 
+
+def test_manage_clipboard_bound_hung_helpers(monkeypatch):
+    # manage_clipboard runs under the shared desktop-action lock
+    # (_run_desktop_action, brain.py). A clipboard whose owner died leaves
+    # wl-paste/xclip readers blocked forever: every call must carry a timeout
+    # and the tool must return a message, never hang or raise.
+    import subprocess as sp
+    from src.tools import desktop
+
+    calls = []
+
+    def hung_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        raise sp.TimeoutExpired(cmd=argv[0], timeout=kwargs.get("timeout"))
+
+    class HungProc:
+        communicate_timeouts = []
+        def __init__(self, argv, **kwargs):
+            calls.append((argv, kwargs))
+        def communicate(self, input=None, timeout=None):
+            HungProc.communicate_timeouts.append(timeout)
+            if timeout is None:
+                return ("", "")  # after kill(), the real reaper returns
+            raise sp.TimeoutExpired(cmd="clipboard", timeout=timeout)
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
+    monkeypatch.setattr(desktop.subprocess, "run", hung_run)
+    monkeypatch.setattr(desktop.subprocess, "Popen", HungProc)
+
+    res = desktop.manage_clipboard("read")
+    assert "did not respond" in res
+    assert calls and calls[0][0] == ["wl-paste", "--no-newline"]
+    assert calls[0][1].get("timeout"), "wl-paste had no timeout"
+
+    calls.clear()
+    res = desktop.manage_clipboard("write", "hello")
+    assert "did not respond" in res
+    assert calls and calls[0][0] == ["wl-copy"]
+
 def test_timer_manager():
     tm = TimerManager()
     res = tm.set_timer(60, "test timer")

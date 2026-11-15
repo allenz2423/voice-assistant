@@ -3134,13 +3134,21 @@ def manage_clipboard(action: str, text: Optional[str] = "") -> str:
 
     if act == "read":
         if shutil.which("wl-paste") and os.environ.get("WAYLAND_DISPLAY"):
-            res = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True)
+            try:
+                res = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=5)
+            except subprocess.TimeoutExpired:
+                # A clipboard whose owner died leaves readers blocked forever;
+                # this function runs under the shared desktop-action lock.
+                return "The clipboard service did not respond within 5 seconds; nothing was pasted."
             clip = res.stdout
             if not clip:
                 return "The clipboard is currently empty."
             return f"Clipboard contents: {clip[:500]}"
         elif shutil.which("xclip"):
-            res = subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True)
+            try:
+                res = subprocess.run(["xclip", "-o", "-selection", "clipboard"], capture_output=True, text=True, timeout=5)
+            except subprocess.TimeoutExpired:
+                return "The clipboard service did not respond within 5 seconds; nothing was pasted."
             clip = res.stdout
             if not clip:
                 return "The clipboard is currently empty."
@@ -3151,11 +3159,21 @@ def manage_clipboard(action: str, text: Optional[str] = "") -> str:
         val = text or ""
         if shutil.which("wl-copy") and os.environ.get("WAYLAND_DISPLAY"):
             proc = subprocess.Popen(["wl-copy"], stdin=subprocess.PIPE, text=True)
-            proc.communicate(input=val)
+            try:
+                proc.communicate(input=val, timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                return "The clipboard service did not respond within 5 seconds; the text may not have been copied."
             return "Copied text to clipboard."
         elif shutil.which("xclip"):
             proc = subprocess.Popen(["xclip", "-selection", "clipboard"], stdin=subprocess.PIPE, text=True)
-            proc.communicate(input=val)
+            try:
+                proc.communicate(input=val, timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                return "The clipboard service did not respond within 5 seconds; the text may not have been copied."
             return "Copied text to clipboard."
         return "Clipboard tool is not available."
 
