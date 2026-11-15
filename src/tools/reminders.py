@@ -42,10 +42,11 @@ class ReminderManager:
         try:
             moment = datetime.fromisoformat(when)
         except (TypeError, ValueError):
-            return "Give the reminder time as a date and time, for example 2026-09-28T09:00."
-        if moment.tzinfo is not None:
-            moment = moment.astimezone()
-        if moment <= datetime.now().astimezone().replace(tzinfo=None):
+            return "Give the reminder time as a date and time, for example 2027-06-01T09:00."
+        # astimezone() assumes local time for a naive value and converts an
+        # aware one, so both inputs become comparable to an aware now().
+        moment = moment.astimezone()
+        if moment <= datetime.now().astimezone():
             return "That reminder time has already passed."
 
         date_text = moment.strftime("%-d %b %Y")
