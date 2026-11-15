@@ -7,7 +7,7 @@ import shutil
 from unittest.mock import MagicMock
 import numpy as np
 
-from src.main import merge_overlapping_transcripts
+from src.main import merge_overlapping_transcripts, _unique_destination
 from src.arbiter.confirmation import TriStateConfirmationManager, sanitize_confirmation_speech
 from src.arbiter.arbiter import PriorityAudioArbiter, SystemState
 from src.llm.brain import AdamBrain
@@ -31,6 +31,29 @@ def test_merge_overlapping_prefix_suffix():
 def test_merge_overlapping_substring():
     assert merge_overlapping_transcripts("Not that.", "Not that. Downloads folder.") == "Not that. Downloads folder."
     assert merge_overlapping_transcripts("Downloads folder", "Downloads") == "Downloads folder"
+
+
+def test_unique_destination_avoids_clobbering_existing_files():
+    # organize_files previously picked "name (1).ext" on collision without
+    # checking whether THAT name also existed; shutil.move then silently
+    # overwrote the existing "name (1).ext" file, destroying user data.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        d = Path(tmpdir)
+        (d / "clip.mkv").write_text("original")
+        (d / "clip (1).mkv").write_text("keep me")
+        (d / "clip (2).mkv").write_text("keep me too")
+
+        target = _unique_destination(d, "clip.mkv")
+        assert target.name == "clip (3).mkv"
+        assert (d / "clip (1).mkv").read_text() == "keep me"
+        assert (d / "clip (2).mkv").read_text() == "keep me too"
+
+        # No collision keeps the plain name.
+        assert _unique_destination(d, "fresh.mkv").name == "fresh.mkv"
+        # Dotted names still get numbered suffixes.
+        (d / "archive.tar.gz").write_text("a")
+        (d / "archive.tar (1).gz").write_text("b")
+        assert _unique_destination(d, "archive.tar.gz").name == "archive.tar (2).gz"
 
 def test_merge_disjoint():
     assert merge_overlapping_transcripts("Not that.", "Downloads folder.") == "Not that. Downloads folder."

@@ -121,6 +121,18 @@ def _should_attempt_speaker_isolation(
     return transcript_confidence <= -0.6 and speaker_similarity >= similarity_floor
 
 
+def _unique_destination(dest_dir: Path, name: str) -> Path:
+    """Pick a non-colliding destination path, using ' (1)', ' (2)', … suffixes."""
+    target = dest_dir / name
+    if not target.exists():
+        return target
+    stem, suffix = os.path.splitext(name)
+    counter = 1
+    while (dest_dir / f"{stem} ({counter}){suffix}").exists():
+        counter += 1
+    return dest_dir / f"{stem} ({counter}){suffix}"
+
+
 class _LockedTranscriber:
     """Share the STT backend safely between meeting and barge-in workers."""
 
@@ -2235,9 +2247,8 @@ class AdamDaemon:
                                     dest_dir.mkdir(parents=True, exist_ok=True)
                                     for sf_str in src_files:
                                         sf = Path(sf_str)
-                                        target_file = dest_dir / sf.name
-                                        if target_file.exists():
-                                            target_file = dest_dir / f"{sf.stem} (1){sf.suffix}"
+                                        target_file = _unique_destination(dest_dir, sf.name)
+                                        if target_file.name != sf.name:
                                             collisions += 1
                                         try:
                                             if sf.is_symlink():
