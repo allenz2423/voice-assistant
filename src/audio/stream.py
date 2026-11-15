@@ -374,9 +374,14 @@ class AudioStreamManager:
             speech_start_emitted = True
             emit_event("audio.speech_started", component="audio", status="ok", attributes={"source": "initial_chunk"})
 
-        while time.time() - start_time < max_duration:
+        while self.running and time.time() - start_time < max_duration:
             chunk = self.get_chunk(timeout=0.1)
             if chunk is None:
+                if not self.running:
+                    # Capture stream went away (shutdown/device loss): don't
+                    # spin to max_duration holding the serialized VAD lock.
+                    endpoint_reason = "stream_stopped"
+                    break
                 continue
 
             frames.append(chunk)

@@ -65,6 +65,7 @@ def test_record_utterance_partial_callback():
     from src.audio.stream import AudioStreamManager
 
     manager = AudioStreamManager.__new__(AudioStreamManager)
+    manager.running = True
     manager.quench_until = 0.0
     manager.is_assistant_speaking = False
     manager.ref_monitor = None

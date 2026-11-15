@@ -15,6 +15,11 @@ from typing import Callable
 
 import numpy as np
 
+# Upper bound for waiting on capture/transcription workers. A wedged STT or
+# diarization call must not hold the lifecycle lock forever, which would brick
+# meeting mode for the whole process.
+_WORKER_JOIN_TIMEOUT_SECONDS = 10.0
+
 
 class MeetingSession:
     """Write the full mic stream while asynchronously queuing speech turns."""
@@ -59,6 +64,7 @@ class MeetingSession:
         self._segment_queue: queue.Queue = queue.Queue(maxsize=self.segment_queue_size)
         self._audio_thread: threading.Thread | None = None
         self._segment_thread: threading.Thread | None = None
+        self._generation = 0
         self._audio_drops = 0
         self._transcript_drops = 0
         self._written_samples = 0
@@ -113,11 +119,22 @@ class MeetingSession:
                     self._stop_reason = ""
                     self._audio_queue = queue.Queue(maxsize=self.audio_queue_size)
                     self._segment_queue = queue.Queue(maxsize=self.segment_queue_size)
+                    # Workers capture this generation so a wedged worker left
+                    # behind by a bounded stop cannot touch a later session's
+                    # queues.
+                    self._generation += 1
+                    generation = self._generation
                     self._audio_thread = threading.Thread(
-                        target=self._write_and_segment_audio, name="adam-meeting-audio", daemon=True
+                        target=self._write_and_segment_audio,
+                        args=(generation,),
+                        name="adam-meeting-audio",
+                        daemon=True,
                     )
                     self._segment_thread = threading.Thread(
-                        target=self._process_segments, name="adam-meeting-transcription", daemon=True
+                        target=self._process_segments,
+                        args=(generation,),
+                        name="adam-meeting-transcription",
+                        daemon=True,
                     )
                     # Keep capture disabled until every startup step has succeeded.
                     self._audio_thread.start()
@@ -157,12 +174,12 @@ class MeetingSession:
                     break
                 except queue.Full:
                     continue
-            audio_thread.join()
+            audio_thread.join(timeout=_WORKER_JOIN_TIMEOUT_SECONDS)
         elif segment_thread is not None and segment_thread.ident is not None:
             self._segment_queue.put(None)
 
         if segment_thread is not None and segment_thread.ident is not None:
-            segment_thread.join()
+            segment_thread.join(timeout=_WORKER_JOIN_TIMEOUT_SECONDS)
 
         with self._lock:
             self._audio_thread = None
@@ -244,19 +261,33 @@ class MeetingSession:
             self._capture_suspended = False
             self._stop_reason = reason
         # The audio thread drains all queued frames, finalizes its last speech
-        # segment, and then closes the WAV before returning.
+        # segment, and then closes the WAV before returning. Joins are bounded:
+        # a wedged STT/diarize call in a segment callback must not hold the
+        # lifecycle lock forever. A worker still alive after the join keeps its
+        # captured generation's queues only, so it cannot corrupt a later
+        # session; daemon threads die with the process.
+        deadline = time.monotonic() + _WORKER_JOIN_TIMEOUT_SECONDS
         if self._audio_thread:
             # The audio consumer normally drains a full queue. If it has already
             # failed, avoid waiting forever to enqueue a sentinel nobody can read.
             while self._audio_thread.is_alive():
+                if time.monotonic() >= deadline:
+                    break
                 try:
                     self._audio_queue.put(None, timeout=0.1)
                     break
                 except queue.Full:
                     continue
-            self._audio_thread.join()
+            self._audio_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if self._segment_thread:
-            self._segment_thread.join()
+            if self._segment_thread.is_alive():
+                # If the audio worker wedged before sending its sentinel, nudge
+                # the transcription worker so it can exit after its current item.
+                try:
+                    self._segment_queue.put(None, timeout=0.1)
+                except queue.Full:
+                    pass
+            self._segment_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         with self._lock:
             metadata = self._read_metadata()
             metadata.update({
@@ -274,17 +305,30 @@ class MeetingSession:
             self._capture_suspended = False
             return self.session_dir
 
-    def _write_and_segment_audio(self) -> None:
+    def _worker_queues(self, generation: int) -> tuple[queue.Queue, queue.Queue] | None:
+        """Bind each worker to the queues of its own session generation."""
+        with self._lock:
+            if generation != self._generation:
+                return None
+            return self._audio_queue, self._segment_queue
+
+    def _write_and_segment_audio(self, generation: int) -> None:
+        queues = self._worker_queues(generation)
+        if queues is None:
+            return
+        audio_queue, segment_queue = queues
         try:
-            self._write_and_segment_audio_inner()
+            self._write_and_segment_audio_inner(audio_queue, segment_queue)
         except Exception as exc:
             print(f"[Meeting] Audio segmentation failed; recording may be incomplete ({exc}).", flush=True)
         finally:
             # Always release the transcription worker, including when VAD or WAV
             # setup fails, so stopping a meeting cannot hang on a dead worker.
-            self._segment_queue.put(None)
+            segment_queue.put(None)
 
-    def _write_and_segment_audio_inner(self) -> None:
+    def _write_and_segment_audio_inner(
+        self, audio_queue: queue.Queue, segment_queue: queue.Queue
+    ) -> None:
         from src.audio.vad import SileroVAD
 
         vad = self.vad_factory(sample_rate=self.sample_rate) if self.vad_factory else SileroVAD(sample_rate=self.sample_rate)
@@ -310,7 +354,7 @@ class MeetingSession:
                 audio = np.concatenate(frames[:last_speech_index]).astype(np.float32, copy=False)
                 end = segment_start + len(audio) / self.sample_rate
                 try:
-                    self._segment_queue.put_nowait((audio, segment_context, segment_start, end))
+                    segment_queue.put_nowait((audio, segment_context, segment_start, end))
                 except queue.Full:
                     with self._lock:
                         self._transcript_drops += 1
@@ -327,7 +371,7 @@ class MeetingSession:
             wav_file.setframerate(self.sample_rate)
             os.chmod(self.audio_path, 0o600)
             while True:
-                chunk = self._audio_queue.get()
+                chunk = audio_queue.get()
                 if chunk is None:
                     break
                 pcm = (np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2")
@@ -372,9 +416,13 @@ class MeetingSession:
             if speech_active:
                 finalize_segment()
 
-    def _process_segments(self) -> None:
+    def _process_segments(self, generation: int) -> None:
+        queues = self._worker_queues(generation)
+        if queues is None:
+            return
+        _, segment_queue = queues
         while True:
-            item = self._segment_queue.get()
+            item = segment_queue.get()
             if item is None:
                 return
             if self.process_segment is None:

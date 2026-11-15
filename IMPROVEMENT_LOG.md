@@ -5,11 +5,12 @@ Loop state for the auto-improve branch. One focused fix per iteration.
 ## Backlog
 
 (verified candidates pending next iterations)
-- [P2] `src/audio/meeting.py:257-258` `stop()`/`_stop_locked` joins `_audio_thread`/`_segment_thread` with no timeout; a `process_segment` stuck on STT/diarize wedges `stop()` forever and poisons `_lifecycle_lock`, bricking meeting mode for the process. Subagent audit — needs offline repro.
-- [P3] `src/audio/stream.py:377-380` `record_utterance` capture loop is shutdown-unaware: after `stream.stop()` it spins `get_chunk(timeout=0.1)` to the full `max_duration` (60s) holding `_vad_lock`. Subagent audit — needs offline repro.
 - [P3] `src/main.py:2172-2176` `AWAITING_CONFIRMATION` consumes a barge-in answer without checking `pending_barge_in_speaker_verified`, unlike the idle path (`main.py:1507-1524`). Needs careful verification of intent before touching confirmation policy.
 
 ## Done
+
+- meeting.py `stop()`/`_stop_locked` joined `_audio_thread`/`_segment_thread` with no timeout: a `process_segment` wedged on STT/diarize hung `stop()` forever and poisoned `_lifecycle_lock`, so `start()` then always raised "Meeting session is transitioning" — meeting mode bricked for the process. Offline repro: stuck callback → stop never returned, start raised. Now joins are bounded (10s cap, module constant) and each worker binds to its session generation's queues, so an orphaned wedged worker can't drain or transcribe into a later session. Proven by `tests/test_meeting.py::test_meeting_stop_survives_wedged_segment_worker` (wedged callback, bounded stop, fresh session records normally after release).
+- stream.py `record_utterance` spun `get_chunk(timeout=0.1)` to the full `max_duration` (60s) after `AudioStreamManager.stop()`, holding `_vad_lock` through shutdown (repro: 8s spin with `max_duration=8`). Loop now exits on `not self.running` with endpoint reason `stream_stopped`. Proven by `tests/test_audio_stream.py::test_record_utterance_returns_promptly_when_stream_stops`.
 
 - 0f0f7d3 `src/main.py:2351` `AdamDaemon.shutdown` never stopped an active `MeetingSession`: Ctrl-C mid-meeting left the WAV header unfinalized and never wrote the `session.json` summary. Now stops the session (bounded 10s join in a daemon thread, so a wedged transcription worker can't hang the signal handler) before closing the mic. Proven by `tests/test_meeting.py::test_shutdown_stops_active_meeting_session`. Full suite: 1098 passed.
 - 4bc35d2 `src/tools/math_calc.py:38` `_eval_node` allowed unbounded `**`: `9**9**9**9` grinds the tool worker thread forever (also hung the pytest process pre-fix, proving the hazard). Exponent ≤1000 and |base| ≤1e15 enforced before computing, exponent evaluated first so nested powers hit the bound. Proven by `tests/test_personal_assistant_tools.py::test_calculate_math_rejects_exponent_bombs` (isolated subprocess, timeout=10; `10**500` still works). Full suite: 1097 passed.

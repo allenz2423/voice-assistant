@@ -1,6 +1,7 @@
 import asyncio
 import json
 import stat
+import threading
 import time
 import wave
 from types import SimpleNamespace
@@ -593,3 +594,58 @@ def test_shutdown_stops_active_meeting_session(tmp_path):
     with wave.open(str(directory / "meeting.wav"), "rb") as audio_file:
         assert audio_file.getnframes() == 512
     assert json.loads((directory / "session.json").read_text())["stop_reason"] == "shutdown"
+
+
+def test_meeting_stop_survives_wedged_segment_worker(tmp_path, monkeypatch):
+    """A stuck transcription callback must not wedge stop() or the lifecycle lock."""
+    monkeypatch.setattr("src.audio.meeting._WORKER_JOIN_TIMEOUT_SECONDS", 0.5)
+
+    processing = threading.Event()
+    release = threading.Event()
+
+    def wedged_process(*_args):
+        processing.set()
+        release.wait(timeout=10)
+
+    meeting = MeetingSession(
+        root=tmp_path,
+        sample_rate=16000,
+        silence_duration=0.2,
+        process_segment=wedged_process,
+        vad_factory=EnergyVAD,
+    )
+    directory = meeting.start()
+    for chunk in [np.full(512, 0.1, np.float32)] * 4 + [np.zeros(512, np.float32)] * 10:
+        meeting.enqueue_audio(chunk)
+    assert processing.wait(timeout=5), "segment worker never entered process_segment"
+
+    started = time.monotonic()
+    stopped_dir = meeting.stop("wedged-test")
+    elapsed = time.monotonic() - started
+    assert stopped_dir == directory
+    assert elapsed < 4.0, f"stop() waited {elapsed:.1f}s for a wedged worker"
+    assert not meeting.active
+    with wave.open(str(directory / "meeting.wav"), "rb") as audio_file:
+        assert audio_file.getnframes() == 14 * 512
+    assert json.loads((directory / "session.json").read_text())["stop_reason"] == "wedged-test"
+
+    # The lifecycle lock must be usable: a fresh session records normally and
+    # the orphaned old worker cannot drain or transcribe into it.
+    new_processed = []
+    second = MeetingSession(
+        root=tmp_path / "second",
+        sample_rate=16000,
+        silence_duration=0.2,
+        process_segment=lambda *args: new_processed.append(args),
+        vad_factory=EnergyVAD,
+    )
+    try:
+        second_dir = second.start()
+        release.set()  # let the orphaned worker exit; it only owns old queues
+        for chunk in [np.full(512, 0.2, np.float32)] * 4 + [np.zeros(512, np.float32)] * 10:
+            second.enqueue_audio(chunk)
+        second.stop("second")
+        assert json.loads((second_dir / "session.json").read_text())["stop_reason"] == "second"
+        assert len(new_processed) == 1
+    finally:
+        release.set()

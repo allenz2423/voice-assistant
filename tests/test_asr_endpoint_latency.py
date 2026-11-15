@@ -28,6 +28,7 @@ def test_command_endpoint_without_override_preserves_existing_duration():
 def test_audio_capture_finishes_two_80ms_chunks_earlier_at_600ms(monkeypatch):
     def capture(silence_duration):
         stream = AudioStreamManager.__new__(AudioStreamManager)
+        stream.running = True
         stream.quench_until = 0.0
         stream.sample_rate = 16000
         stream.chunk_size = 1280
