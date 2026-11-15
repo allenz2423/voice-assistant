@@ -1,7 +1,10 @@
 """Web search and webpage fetching tools."""
 
+import ipaddress
 import json
 import re
+import socket
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -44,6 +47,83 @@ def _search_google_news(query: str) -> Optional[str]:
     return None
 
 
+_INTERNAL_TARGET = "internal or non-web address"
+
+
+def _address_is_public(raw: str) -> bool:
+    """True only for routable unicast addresses (no loopback/RFC1918/CGNAT/multicast/reserved)."""
+    try:
+        address = ipaddress.ip_address(raw.strip("[]"))
+    except ValueError:
+        return False
+    return bool(
+        address.is_global
+        and not address.is_multicast
+        and not address.is_reserved
+        and not address.is_unspecified
+    )
+
+
+def _validate_public_url(url: str) -> str:
+    """Reject SSRF-shaped URLs: non-http(s) schemes and any host resolving to a private address.
+
+    fetch_webpage answers model-chosen URLs, and page text fed back into context is
+    untrusted (prompt-injected content can name a new URL), so metadata endpoints
+    (169.254.169.254), loopback model/sidecar ports, and LAN admin hosts must never
+    be requested. Also covers glibc's integer/short-form literals (2130706433, 0x7f.1)
+    by validating the parsed address itself.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(_INTERNAL_TARGET)
+    try:
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        raise ValueError(_INTERNAL_TARGET) from None
+    if not hostname:
+        raise ValueError(_INTERNAL_TARGET)
+    try:
+        ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        # Literal IP: validate directly; never trust system resolution.
+        if not _address_is_public(hostname):
+            raise ValueError(_INTERNAL_TARGET)
+        return url
+    # Hostname (decimal/octal encodings included): resolve and check every answer so
+    # a public-looking alias cannot point at an internal service.
+    try:
+        infos = socket.getaddrinfo(hostname, port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        raise ValueError(_INTERNAL_TARGET) from None
+    for info in infos:
+        if not _address_is_public(str(info[4][0])):
+            raise ValueError(_INTERNAL_TARGET)
+    return url
+
+
+class _ValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-run the SSRF gate on every redirect hop (a public URL can bounce internal)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            _validate_public_url(newurl)
+        except ValueError:
+            raise urllib.error.HTTPError(req.full_url, code, f"redirect to {_INTERNAL_TARGET}", headers, fp) from None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    # proxy=None keeps system HTTP_PROXY from being used as a DNS-free redirect
+    # pivot into internal ranges; validation runs on the literal URL instead.
+    return urllib.request.build_opener(
+        _ValidatingRedirectHandler(),
+        urllib.request.ProxyHandler({}),
+    )
+
+
 def fetch_webpage(url: str, max_chars: int = 2500) -> str:
     """Fetches and extracts clean, readable text from any webpage URL.
 
@@ -58,6 +138,11 @@ def fetch_webpage(url: str, max_chars: int = 2500) -> str:
         clean_url = "https://" + clean_url
 
     try:
+        _validate_public_url(clean_url)
+    except ValueError as exc:
+        return f"Could not fetch webpage {clean_url}: refused {exc}"
+
+    try:
         req = urllib.request.Request(
             clean_url,
             headers={
@@ -66,7 +151,7 @@ def fetch_webpage(url: str, max_chars: int = 2500) -> str:
                 "Accept-Language": "en-US,en;q=0.5",
             }
         )
-        with urllib.request.urlopen(req, timeout=7) as resp:
+        with _build_opener().open(req, timeout=7) as resp:
             content_type = resp.headers.get("Content-Type", "")
             if any(b in content_type for b in ["pdf", "image", "audio", "video", "octet-stream"]):
                 return f"Cannot read binary content from {clean_url} (type: {content_type})."

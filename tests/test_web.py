@@ -32,7 +32,9 @@ def test_fetch_webpage_clean_text():
     mock_resp.read.return_value = html_sample.encode("utf-8")
     mock_resp.__enter__.return_value = mock_resp
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    opener = MagicMock()
+    opener.open.return_value = mock_resp
+    with patch("src.tools.web._build_opener", return_value=opener):
         res = fetch_webpage("https://example.com/article")
         assert "Main Article Title" in res
         assert "This is the first paragraph with bold text and a link." in res
@@ -53,10 +55,88 @@ def test_fetch_webpage_truncation():
     mock_resp.read.return_value = long_html.encode("utf-8")
     mock_resp.__enter__.return_value = mock_resp
 
-    with patch("urllib.request.urlopen", return_value=mock_resp):
+    opener = MagicMock()
+    opener.open.return_value = mock_resp
+    with patch("src.tools.web._build_opener", return_value=opener):
         res = fetch_webpage("https://example.com", max_chars=100)
         assert len(res) <= 150  # 100 chars + truncation notice
         assert "[Content truncated]" in res
+
+
+class _RecordingOpener:
+    """Stand-in opener that records which URLs actually reached the network."""
+
+    def __init__(self):
+        self.urls = []
+
+    def open(self, url, timeout=None):
+        self.urls.append(getattr(url, "full_url", str(url)))
+        resp = MagicMock()
+        resp.headers = MagicMock()
+        resp.headers.get.return_value = "text/plain; charset=utf-8"
+        resp.headers.get_content_charset.return_value = "utf-8"
+        resp.read.return_value = b"SECRET-ROLE=leaked-metadata"
+        resp.__enter__.return_value = resp
+        return resp
+
+
+@pytest.mark.parametrize("target", [
+    "http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+    "http://127.0.0.1:11434/api/tags",
+    "http://localhost:8765/status",
+    "http://[::1]/",
+    "http://2130706433/",
+    "http://0/",
+    "http://192.168.1.1/",
+    "http://10.0.0.5/admin",
+    "http://172.16.3.1/",
+    "http://fe80::1/",
+    "file:///etc/passwd",
+])
+def test_fetch_webpage_refuses_internal_targets_without_connecting(target, monkeypatch):
+    opener = _RecordingOpener()
+    monkeypatch.setattr("src.tools.web._build_opener", lambda: opener)
+    result = fetch_webpage(target)
+    assert opener.urls == [], f"internal target reached the network: {opener.urls}"
+    assert "Could not fetch webpage" in result
+
+
+def test_fetch_webpage_refuses_hostname_resolving_to_loopback(monkeypatch):
+    import socket
+    opener = _RecordingOpener()
+    monkeypatch.setattr("src.tools.web._build_opener", lambda: opener)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("127.0.0.1", 0))])
+    result = fetch_webpage("http://internal.example/secrets")
+    assert opener.urls == []
+    assert "Could not fetch webpage" in result
+
+
+def test_fetch_webpage_allows_public_target(monkeypatch):
+    import socket
+    opener = _RecordingOpener()
+    monkeypatch.setattr("src.tools.web._build_opener", lambda: opener)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    result = fetch_webpage("https://example.com/article")
+    assert opener.urls == ["https://example.com/article"]
+    assert "leaked-metadata" in result
+
+
+def test_fetch_webpage_revalidates_redirect_target(monkeypatch):
+    import socket
+    import urllib.error
+    import urllib.request as urlopen_module
+    from email.message import Message
+    from src.tools.web import _ValidatingRedirectHandler
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    handler = _ValidatingRedirectHandler()
+    req = urlopen_module.Request("https://public.example/start")
+    headers = Message()
+    with pytest.raises(urllib.error.HTTPError):
+        handler.redirect_request(req, None, 302, "Found", headers, "http://169.254.169.254/latest/meta-data/")
+    # Public hops still pass through to the real redirect logic.
+    allowed = handler.redirect_request(req, None, 302, "Found", headers, "https://public.example/page")
+    assert allowed is not None and allowed.full_url == "https://public.example/page"
 
 
 def test_fetch_webpage_empty():
