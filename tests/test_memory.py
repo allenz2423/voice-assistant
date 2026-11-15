@@ -822,3 +822,29 @@ async def test_brain_manage_memory_tool(tmp_path):
     data = json.loads(res)
     assert data["ok"] is True
     assert len(mgr.list_memories()) == 0
+
+
+def test_memory_load_survives_one_malformed_record_and_keeps_tail(tmp_path):
+    """One corrupt record must not drop the records after it or erase them on save."""
+    store = tmp_path / "memories.json"
+    store.write_text(json.dumps({
+        "version": 2,
+        "updated_at": "2026-11-01T00:00:00+00:00",
+        "memories": [
+            {"id": "good1", "text": "first memory", "category": "general", "access_count": 0},
+            {"id": "bad1", "text": "corrupt count", "category": "general", "access_count": None},
+            {"id": "bad2", "text": "broken vector", "category": "general", "access_count": 1,
+             "vector": {"0": 0.1, "1": 0.2}},
+            {"id": "good2", "text": "last memory", "category": "general", "access_count": 2},
+        ],
+    }), encoding="utf-8")
+
+    mgr = MemoryManager(storage_path=store, embedder=MemoryEmbedder(disabled=True))
+    ids = [m.id for m in mgr.list_memories()]
+    assert "good1" in ids and "good2" in ids, f"records after the corrupt one vanished: {ids}"
+
+    # A later write must not rewrite the file from the truncated view.
+    mgr.save("brand new memory")
+    reloaded = json.loads(store.read_text(encoding="utf-8"))
+    persisted_ids = {m["id"] for m in reloaded["memories"]}
+    assert "good2" in persisted_ids, f"save() erased the tail: {sorted(persisted_ids)}"

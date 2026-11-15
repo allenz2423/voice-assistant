@@ -97,6 +97,16 @@ def _event_time_fields(
     }
 
 
+def _usable_vector(value: Any) -> list[float] | None:
+    """Return a stored embedding only when it is genuinely a 384-value numeric list."""
+    if not isinstance(value, list) or len(value) != 384:
+        return None
+    try:
+        return [float(v) for v in value]
+    except (TypeError, ValueError):
+        return None
+
+
 def _valid_iso_date(value: Any) -> bool:
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return False
@@ -203,21 +213,27 @@ class MemoryManager:
             if self.storage_path.is_file():
                 try:
                     payload = json.loads(self.storage_path.read_text(encoding="utf-8"))
-                    items = payload.get("memories", []) if isinstance(payload, dict) else []
-                    for item in items:
-                        if not isinstance(item, dict):
-                            continue
+                except Exception as exc:
+                    print(f"[MemoryManager] Warning: Failed to load {self.storage_path}: {exc}", flush=True)
+                    payload = None
+                items = payload.get("memories", []) if isinstance(payload, dict) else []
+                corrupted = 0
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    try:
                         text = str(item.get("text", "")).strip()
                         if not text:
                             continue
                         mem_id = str(item.get("id") or uuid.uuid4().hex)
+                        access_count = item.get("access_count", 0)
                         record = MemoryRecord(
                             id=mem_id,
                             text=text,
                             category=str(item.get("category", "general")),
                             created_at=str(item.get("created_at", datetime.now().astimezone().isoformat())),
                             updated_at=str(item.get("updated_at", item.get("created_at", datetime.now().astimezone().isoformat()))),
-                            access_count=int(item.get("access_count", 0)),
+                            access_count=int(access_count or 0),
                             last_accessed_at=item.get("last_accessed_at"),
                             vector=item.get("vector"),
                             event_type=item.get("event_type"),
@@ -231,8 +247,19 @@ class MemoryManager:
                         )
                         self._memories.append(record)
                         self._id_map[record.id] = record
-                except Exception as exc:
-                    print(f"[MemoryManager] Warning: Failed to load {self.storage_path}: {exc}", flush=True)
+                    except Exception as exc:
+                        # Skip just this record: dropping the loop here would lose
+                        # every later memory, and the next save() would rewrite the
+                        # file without them.
+                        corrupted += 1
+                        last_error = exc
+                        continue
+                if corrupted:
+                    print(
+                        f"[MemoryManager] Warning: Skipped {corrupted} malformed record(s) "
+                        f"in {self.storage_path}: {last_error}",
+                        flush=True,
+                    )
 
             self._rebuild_indexes()
 
@@ -260,7 +287,9 @@ class MemoryManager:
         # Keep one compact float32 matrix in RAM instead of also retaining
         # 384 Python float objects on every MemoryRecord. The record vectors
         # are reconstructed only while serializing to the existing JSON format.
-        stored_vectors = [m.vector for m in self._memories]
+        # Sanitize first: a corrupt vector (dict, string, non-numeric entries)
+        # must not raise out of _load and take down startup with it.
+        stored_vectors = [_usable_vector(m.vector) for m in self._memories]
         if all(v is not None and len(v) == 384 for v in stored_vectors):
             self._vector_matrix = np.asarray(stored_vectors, dtype=np.float32)
             self._vector_valid = [True] * len(self._memories)
