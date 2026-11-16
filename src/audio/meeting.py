@@ -400,7 +400,18 @@ class MeetingSession:
                     segment_samples += len(chunk)
                     silence_samples += len(chunk)
                     if silence_samples >= int(self.silence_duration * self.sample_rate):
-                        finalize_segment()
+                        # Frames below the energy floor never reached the model
+                        # and count as silence here. Ask the model about them
+                        # before splitting: without this replay, a quiet
+                        # participant's sentence is cut mid-way and the
+                        # below-floor tail is dropped from the transcription
+                        # lane (last_speech_index never covers it).
+                        confirm = getattr(vad, "confirm_pending", None)
+                        if callable(confirm) and confirm(self.speech_threshold):
+                            last_speech_index = len(frames)
+                            silence_samples = 0
+                        else:
+                            finalize_segment()
 
                 context.append(chunk)
                 context_samples += len(chunk)

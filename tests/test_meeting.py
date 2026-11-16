@@ -106,6 +106,68 @@ def test_meeting_vad_segments_speech_while_audio_is_still_recorded(tmp_path):
     assert len(processed) == 1
 
 
+def test_meeting_quiet_speech_does_not_split_the_segment(monkeypatch, tmp_path):
+    """A quiet participant's sentence must stay inside one transcribed segment.
+
+    The segmenter calls `vad.is_speech` with the energy floor on: below-floor
+    syllables never reach the model and are counted as silence, so the
+    silence timer finalizes the segment mid-sentence and `last_speech_index`
+    drops the quiet tail from the audio sent to the transcriber. The capture
+    and barge-in paths replay withheld frames with `confirm_pending` first
+    (see test_quiet_speech_capture.py, test_interruption.py); the meeting
+    segmenter must do the same.
+    """
+    from collections import deque
+
+    from src.audio.vad import SileroVAD
+
+    class _Model:
+        """Scores quiet speech 0.95 and true silence 0.05 by frame energy."""
+
+        def __call__(self, samples, _sample_rate):
+            rms = float(np.sqrt(np.mean(np.asarray(samples, dtype=np.float32) ** 2)))
+            return np.asarray([[0.95 if rms > 0.0005 else 0.05]], dtype=np.float32)
+
+        def reset_states(self):
+            pass
+
+    def quiet_vad(sample_rate=16000):
+        vad = SileroVAD.__new__(SileroVAD)
+        vad.sample_rate = sample_rate
+        vad.model = _Model()
+        vad._quiet_context = deque(maxlen=94)
+        return vad
+
+    processed = []
+    meeting = MeetingSession(
+        root=tmp_path,
+        sample_rate=16000,
+        silence_duration=0.2,
+        process_segment=lambda audio, context, start, end: processed.append(audio),
+        vad_factory=quiet_vad,
+    )
+    meeting.start()
+
+    def chunk(rms):
+        return np.full(512, rms, dtype=np.float32) * np.where(np.arange(512) % 2, -1.0, 1.0)
+
+    loud = 4     # above the 0.0025 floor
+    quiet = 6    # same sentence, spoken below the floor
+    silence = 40  # the participant genuinely stopped
+    for value in [chunk(0.010)] * loud + [chunk(0.0015)] * quiet + [chunk(0.0002)] * silence:
+        meeting.enqueue_audio(value)
+    meeting.stop("test")
+
+    assert len(processed) == 1, f"expected one segment, got {len(processed)}"
+    transcribed = len(processed[0])
+    assert transcribed >= (loud + quiet) * 512, (
+        f"segment ended after {transcribed} samples: the energy floor gated the "
+        f"quiet middle of the sentence, the silence timer split it, and "
+        f"{(loud + quiet) * 512 - transcribed} samples of speech were dropped "
+        "from the transcription lane"
+    )
+
+
 def _activate(session, active):
     """Mock side effect mirroring the real start/stop lifecycle state change."""
     async def apply(*_args, **_kwargs):
