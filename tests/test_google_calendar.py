@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import os
+import time
 
 import pytest
 
@@ -40,6 +42,34 @@ def test_parse_when_variants():
     assert utc.utcoffset() == timedelta(0)
     with pytest.raises(ValueError):
         gc.parse_when("next tuesday")
+
+
+@pytest.fixture
+def ny_timezone():
+    """Pin a DST-observing zone for one test, then fully restore the process."""
+    original = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
+    time.tzset()
+    yield
+    if original is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = original
+    time.tzset()
+
+
+def test_parse_when_across_dst_transition_keeps_wall_clock(ny_timezone):
+    """Naive times past a DST boundary must keep their wall clock and correct offset.
+
+    parse_when stamped today's fixed offset (-05:00 in winter), so a spring
+    event kept hour 09:00 but carried the wrong absolute instant, and
+    _parse_api_time rendered an already-correct EDT API timestamp an hour off.
+    """
+    spring = gc.parse_when("2027-03-15 09:00")  # day after US DST start
+    assert (spring.hour, spring.minute) == (9, 0)
+    assert spring.utcoffset() == timedelta(hours=-4)
+    shown = gc._parse_api_time({"dateTime": "2027-03-15T09:00:00-04:00"})
+    assert (shown.hour, shown.minute) == (9, 0)
 
 
 def test_local_tz_name_from_symlink(tmp_path, monkeypatch):

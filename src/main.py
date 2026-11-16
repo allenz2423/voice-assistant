@@ -475,6 +475,24 @@ class AdamDaemon:
         with self._routing_inference_lock:
             return self.idea_router.match(text)
 
+    def _heard_capture_dir(self) -> Path:
+        state_home = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+        return state_home / "adam" / "heard-captures"
+
+    @staticmethod
+    def _write_private_atomic(path: Path, content: str) -> None:
+        """Write mode-0600 content through a temp file so a crash cannot truncate it.
+
+        `Path.write_text` truncates the target before any bytes land, so a
+        process death mid-write destroys whatever was there before (two 0-byte
+        transcript sidecars exist in the live archive from a restart during a
+        speech turn).
+        """
+        temp_path = path.with_name(path.name + ".tmp")
+        temp_path.write_text(content, encoding="utf-8")
+        os.chmod(temp_path, 0o600)
+        os.replace(temp_path, path)
+
     def _save_heard_capture(self, audio_data: np.ndarray) -> str | None:
         """Save a private WAV and transcript sidecar for every finalized mic capture."""
         if audio_data is None or len(audio_data) == 0:
@@ -497,14 +515,13 @@ class AdamDaemon:
             os.chmod(output_path, 0o600)
 
             metadata_path = output_path.with_suffix(".json")
-            metadata_path.write_text(json.dumps({
+            self._write_private_atomic(metadata_path, json.dumps({
                 "capture_id": capture_id,
                 "captured_at": datetime.now().astimezone().isoformat(),
                 "sample_rate": self.stream.sample_rate,
                 "duration_seconds": len(pcm) / self.stream.sample_rate,
                 "transcripts": [],
-            }, indent=2) + "\n", encoding="utf-8")
-            os.chmod(metadata_path, 0o600)
+            }, indent=2) + "\n")
             print(f"[HeardCapture] Saved mic audio: {output_path}", flush=True)
             return capture_id
         except Exception as exc:
@@ -515,16 +532,14 @@ class AdamDaemon:
         if not capture_id:
             return
         try:
-            state_home = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-            metadata_path = state_home / "adam" / "heard-captures" / f"heard-{capture_id}.json"
+            metadata_path = self._heard_capture_dir() / f"heard-{capture_id}.json"
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             metadata["transcripts"].append({
                 "stage": stage,
                 "logged_at": datetime.now().astimezone().isoformat(),
                 "text": text or "",
             })
-            metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
-            os.chmod(metadata_path, 0o600)
+            self._write_private_atomic(metadata_path, json.dumps(metadata, indent=2) + "\n")
         except Exception as exc:
             print(f"[HeardCapture] Could not save transcript ({exc}).", flush=True)
 

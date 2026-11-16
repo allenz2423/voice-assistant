@@ -38,7 +38,11 @@ class NoctaliaCalendar:
     def _parse_when(when: str) -> datetime:
         value = datetime.fromisoformat(when)
         if value.tzinfo is None:
-            value = value.replace(tzinfo=datetime.now().astimezone().tzinfo)
+            # Naive input is a local wall-clock time: astimezone() resolves the
+            # offset for *that date* through the OS timezone rules. Stamping
+            # today's snapshot offset (`datetime.now().astimezone().tzinfo`)
+            # shifts any date across a DST boundary by the offset delta.
+            value = value.astimezone()
         return value.astimezone()
 
     def _ensure_collection(self) -> None:
@@ -118,9 +122,7 @@ class NoctaliaCalendar:
             if not (event_id and title and start):
                 continue
             try:
-                when = datetime.strptime(start.group(1), "%Y%m%dT%H%M%S").replace(
-                    tzinfo=datetime.now().astimezone().tzinfo
-                )
+                when = datetime.strptime(start.group(1), "%Y%m%dT%H%M%S").astimezone()
             except ValueError:
                 continue
             if when >= datetime.now().astimezone():

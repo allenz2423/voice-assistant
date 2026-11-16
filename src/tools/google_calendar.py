@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 import urllib.parse
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -20,10 +20,6 @@ from src.tools import google_account
 CALENDAR_API = "https://www.googleapis.com/calendar/v3"
 
 _LOCALTIME = Path("/etc/localtime")
-
-
-def local_tz() -> tzinfo:
-    return datetime.now().astimezone().tzinfo  # type: ignore[return-value]
 
 
 def local_tz_name(localtime: Path | None = None) -> str:
@@ -86,7 +82,10 @@ def parse_when(value: str) -> datetime | date:
             f"Could not understand the time '{value}'. Use ISO 8601, 'YYYY-MM-DD HH:MM', or 'YYYY-MM-DD'."
         ) from None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=local_tz())
+        # Naive input is a local wall-clock time: astimezone() resolves the
+        # offset for that date through OS timezone rules. Stamping today's
+        # snapshot offset shifts any date across a DST boundary by the delta.
+        parsed = parsed.astimezone()
     return parsed
 
 
@@ -105,7 +104,7 @@ def _parse_api_time(field: dict[str, Any] | None) -> datetime | date | None:
         return None
     if field.get("dateTime"):
         try:
-            return datetime.fromisoformat(re.sub(r"Z$", "+00:00", str(field["dateTime"]))).astimezone(local_tz())
+            return datetime.fromisoformat(re.sub(r"Z$", "+00:00", str(field["dateTime"]))).astimezone()
         except ValueError:
             return None
     if field.get("date"):
