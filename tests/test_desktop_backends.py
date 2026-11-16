@@ -842,6 +842,60 @@ def test_i3_close_application_never_sends_window_class_kill(target, monkeypatch)
     assert "Closed window matching" not in result and "Closed processes matching" not in result, result
 
 
+@pytest.mark.parametrize("target", ["it", "this window", "the active window", "app"])
+def test_i3_workspace_move_pronoun_moves_active_window_not_every_match(target, monkeypatch):
+    # The schema says the move target may be a title/class, and an omitted
+    # target moves the *active* window. A pronoun ("it", "this window") is not
+    # a class, but the i3 path interpolated it into a criteria string:
+    # `i3-msg '[class="(?i).*it.*"] move container to workspace 2'` relocates
+    # EVERY window whose class contains those letters (kitty, "pidgin", ...),
+    # scattering the user's layout from one "move this window" request.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+    result = desktop.I3Backend().workspace_control("move", "2", target)
+
+    criteria_moves = [
+        command for command in calls
+        if command[:1] == ["i3-msg"] and "[class=" in " ".join(command) and "move container" in " ".join(command)
+    ]
+    assert not criteria_moves, f"i3 move({target!r}) broadened across all matching windows: {criteria_moves}"
+    assert any(
+        command == ["i3-msg", "move", "container", "to", "workspace", "2"] for command in calls
+    ), f"expected the active-window move for pronoun target {target!r}: {calls}"
+    assert "Moved active window" in result, result
+
+
+def test_i3_workspace_move_named_target_still_uses_class_criteria(monkeypatch):
+    # The pronoun guard must not break named moves.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+    result = desktop.I3Backend().workspace_control("move", "3", "firefox")
+
+    assert any(
+        command[:1] == ["i3-msg"] and "firefox" in " ".join(command) and "move container" in " ".join(command)
+        for command in calls
+    ), calls
+    assert result == "Moved window matching 'firefox' to workspace 3 in i3."
+
+
 def test_i3_close_application_specific_target_still_uses_class_kill(monkeypatch):
     # The guard must not break normal closes: a named target still gets the
     # i3 class-criteria kill and its success reply.

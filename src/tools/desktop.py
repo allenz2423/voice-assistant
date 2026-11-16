@@ -1376,7 +1376,11 @@ class I3Backend(BaseDesktopBackend):
                 ws = "1"
 
         if action in ["move", "movetoworkspace"]:
-            if target:
+            # A pronoun target ("it", "this window") names no class: the
+            # criteria would match every window whose class contains those
+            # letters and move them all. Like the empty target, it means the
+            # active window.
+            if target and target.casefold() not in _UNNAMED_CLOSE_TARGETS:
                 res = subprocess.run(["i3-msg", f"[class=\"(?i).*{target}.*\"] move container to workspace {ws}"], capture_output=True, text=True)
                 if res.returncode == 0:
                     return f"Moved window matching '{target}' to workspace {ws} in i3."
