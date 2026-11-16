@@ -1384,13 +1384,15 @@ class I3Backend(BaseDesktopBackend):
 
     def close_application(self, app_name: str) -> str:
         target = (app_name or "").strip()
-        is_pronoun_or_active = not target or target.lower() in [
-            "it", "this", "active", "current", "this window", "active window", "focused window", "the app", "the window"
-        ]
+        is_pronoun_or_active = not target or target.casefold() in _UNNAMED_CLOSE_TARGETS
         if is_pronoun_or_active:
             res = subprocess.run(["i3-msg", "kill"], capture_output=True, text=True, timeout=1)
             if res.returncode == 0:
                 return "Closed active window in i3."
+            # The active-window kill failed. A criteria string built from the
+            # raw pronoun would be [class="(?i).*.*"] kill, which matches every
+            # window and closes them all — refuse instead of guessing.
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         res = subprocess.run(["i3-msg", f"[class=\"(?i).*{target}.*\"] kill"], capture_output=True, text=True, timeout=1)
         if res.returncode == 0:
             return f"Closed window matching '{app_name}' in i3."

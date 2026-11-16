@@ -738,3 +738,57 @@ def test_close_application_pronoun_never_broadsens_pkill(backend_cls, target, mo
     # the reply must not claim processes were closed.
     assert "Closed processes matching" not in result, result
     assert not any(command[0] == "pkill" for command in calls)
+
+
+@pytest.mark.parametrize("target", ["it", "", "   ", "It", "THE ACTIVE WINDOW"])
+def test_i3_close_application_never_sends_window_class_kill(target, monkeypatch):
+    # i3 translates pronoun/empty targets into `i3-msg kill` for the active
+    # window. When that call fails, the old code fell through to
+    # `i3-msg '[class="(?i).*<target>.*"] kill'`: with an empty target the
+    # regex is (?i).*.* and matches EVERY window, closing them all; with "it"
+    # it matches every window whose class contains "it" (kitty, ...), and the
+    # reply then claimed success. A failed active-window close must never
+    # broaden into a class-criteria kill.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+    result = desktop.I3Backend().close_application(target)
+
+    assert not any(
+        command[:1] == ["i3-msg"] and len(command) > 1 and "[class=" in command[1]
+        for command in calls
+    ), f"i3 close_application({target!r}) sent a class-criteria kill: {calls}"
+    assert not any(command[0] == "pkill" for command in calls)
+    assert "Closed window matching" not in result and "Closed processes matching" not in result, result
+
+
+def test_i3_close_application_specific_target_still_uses_class_kill(monkeypatch):
+    # The guard must not break normal closes: a named target still gets the
+    # i3 class-criteria kill and its success reply.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+    result = desktop.I3Backend().close_application("firefox")
+
+    criteria = [
+        command for command in calls
+        if command[:1] == ["i3-msg"] and len(command) > 1 and "[class=" in command[1]
+    ]
+    assert criteria and "firefox" in criteria[0][1], calls
+    assert result == "Closed window matching 'firefox' in i3."
