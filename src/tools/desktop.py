@@ -1623,6 +1623,17 @@ class KdePlasmaBackend(BaseDesktopBackend):
 
     def focus_window(self, target: str) -> str:
         t = (target or "").strip()
+        # A pronoun target ("it", "this window") names no application:
+        # kdotool/xdotool search activates EVERY window whose name or class
+        # matches the substring, so a "focus this window" request would
+        # activate every window containing "it". These targets mean the
+        # active window.
+        if t and t.casefold() in _UNNAMED_CLOSE_TARGETS:
+            if shutil.which("kdotool"):
+                res = subprocess.run(["kdotool", "getactivewindow", "windowactivate"], capture_output=True, text=True, timeout=2)
+                if res.returncode == 0:
+                    return "Focused the active window in KDE Plasma."
+            return "Could not find the active window to focus in KDE Plasma."
         if not t:
             return "Please specify a window title or class to focus."
 
@@ -1933,6 +1944,16 @@ class GnomeBackend(BaseDesktopBackend):
 
     def focus_window(self, target: str) -> str:
         t = (target or "").strip()
+        # A pronoun/empty target names no application: `wmctrl -a <t>` matches
+        # window names as substrings, so -a "" activates EVERY window on the
+        # session and -a it every window whose name contains "it". These
+        # targets mean the active window.
+        if not t or t.casefold() in _UNNAMED_CLOSE_TARGETS:
+            if shutil.which("xdotool") and os.environ.get("DISPLAY"):
+                res = subprocess.run(["xdotool", "getactivewindow", "windowactivate"], capture_output=True, text=True)
+                if res.returncode == 0:
+                    return "Focused the active window in GNOME."
+            return "Could not find the active window to focus in GNOME."
         if shutil.which("wmctrl"):
             res = subprocess.run(["wmctrl", "-a", t], capture_output=True, text=True)
             if res.returncode == 0:
@@ -2079,6 +2100,15 @@ class GenericDesktopBackend(BaseDesktopBackend):
 
     def focus_window(self, target: str) -> str:
         t = (target or "").strip()
+        # A pronoun/empty target names no window: `xdotool search --name <t>
+        # windowactivate` activates EVERY matching window (every visible
+        # window for an empty target). These targets mean the active window.
+        if not t or t.casefold() in _UNNAMED_CLOSE_TARGETS:
+            if shutil.which("xdotool") and os.environ.get("DISPLAY"):
+                res = subprocess.run(["xdotool", "getactivewindow", "windowactivate"], capture_output=True, text=True)
+                if res.returncode == 0:
+                    return "Focused the active window."
+            return "Could not find the active window to focus."
         if shutil.which("wmctrl"):
             try:
                 res = subprocess.run(["wmctrl", "-l", "-x"], capture_output=True, text=True)

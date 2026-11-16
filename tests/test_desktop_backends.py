@@ -842,6 +842,82 @@ def test_i3_close_application_never_sends_window_class_kill(target, monkeypatch)
     assert "Closed window matching" not in result and "Closed processes matching" not in result, result
 
 
+@pytest.mark.parametrize("target", ["it", "this window", "the active window", "app", ""])
+def test_kde_generic_gnome_focus_pronoun_never_searches_every_window(target, monkeypatch):
+    # KDE/Generic fall through to `kdotool/xdotool search --name <t>
+    # windowactivate` and GNOME to `wmctrl -a <t>`. Every one of those
+    # commands acts on EVERY window matching the (substring) name pattern:
+    # a pronoun target ("it") activates every window containing "it", and
+    # wmctrl -a "" activates every window on the session. Pronoun targets
+    # name no application -- they must never drive a broad search.
+    import src.tools.desktop as desktop
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    def which_all(cmd):
+        return f"/usr/bin/{cmd}"
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", which_all)
+
+    for backend_cls, label in (
+        (desktop.KdePlasmaBackend, "kdotool"),
+        (desktop.GenericDesktopBackend, "xdotool"),
+        (desktop.GnomeBackend, "wmctrl"),
+    ):
+        calls.clear()
+        result = backend_cls().focus_window(target)
+        broad = [
+            command for command in calls
+            if (label == "kdotool" and command[:2] == ["kdotool", "search"] and "windowactivate" in command)
+            or (label == "xdotool" and command[:2] == ["xdotool", "search"] and "windowactivate" in command)
+            or (label == "wmctrl" and command[:2] == ["wmctrl", "-a"])
+        ]
+        assert not broad, f"{label} focus({target!r}) broadcast a broad search across all matching windows: {broad}"
+        if "Focused" in result:
+            # A success claim is only honest if it activated the *active*
+            # window via a single-window command, not a search.
+            assert "active window" in result, f"{label} claimed broad focus for pronoun target {target!r}: {result}"
+            singles = [
+                command for command in calls
+                if command[:2] in (["kdotool", "getactivewindow"], ["xdotool", "getactivewindow"])
+            ]
+            assert singles, f"{label} claimed focus without a single-window command: {calls}"
+
+
+def test_gnome_generic_focus_named_target_still_matches(monkeypatch):
+    # The pronoun guard must not break named focus: a named target still
+    # gets the normal per-name match.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command == ["wmctrl", "-l", "-x"]:
+            return MagicMock(
+                returncode=0,
+                stdout="0x123 0 firefox.Firefox myhost Firefox Browser\n",
+                stderr="",
+            )
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+
+    result = desktop.GnomeBackend().focus_window("firefox")
+    assert result == "Focused 'firefox' in GNOME.", result
+
+    calls.clear()
+    result = desktop.GenericDesktopBackend().focus_window("firefox")
+    assert "Focused" in result and "Firefox Browser" in result, result
+
+
 @pytest.mark.parametrize("target", ["it", "this window", "the active window", "app"])
 def test_i3_focus_window_pronoun_never_wildcard_focuses(target, monkeypatch):
     # i3 applies a multi-match criteria to EVERY matching container:
