@@ -2801,6 +2801,23 @@ def list_applications(query: Optional[str] = "") -> str:
         return f"Found {count} installed applications across the system. Sample apps: {sample}"
 
 
+def _shell_args(args: str) -> str:
+    """Render LLM-supplied args as quoted shell words.
+
+    Compositor dispatch (hyprctl/swaymsg/i3-msg `exec`) hands the command string
+    to /bin/sh -c, so raw args are live shell syntax: `evil.com/"; touch ...; #`
+    would execute. Quoting each word keeps legitimate multi-flag args intact and
+    confines metacharacters to one argv element.
+    """
+    try:
+        words = shlex.split(args)
+    except ValueError:
+        # Unbalanced quoting in the attack/echo form: treat whitespace-separated
+        # tokens as words rather than passing raw syntax through.
+        words = args.split()
+    return " ".join(shlex.quote(word) for word in words)
+
+
 def launch_application(app_name: str, args: Optional[str] = "") -> str:
     """Launches an installed application or game by name using the desktop environment dispatcher."""
     ensure_gui_environment()
@@ -2828,11 +2845,21 @@ def launch_application(app_name: str, args: Optional[str] = "") -> str:
             return f"Failed to launch {selected['name']} through Steam: {exc}"
 
     clean_target = (target or "").strip().lower()
-    exec_cmd = selected["exec"] if selected else (clean_target if shutil.which(clean_target) else target)
     display_name = selected["name"] if selected else app_name
+    if selected:
+        exec_cmd = selected["exec"]
+    else:
+        # LLM-supplied app name: quote each word so no token becomes sh syntax
+        # on the compositor dispatch paths (which run the string via /bin/sh -c).
+        fallback = clean_target if shutil.which(clean_target) else target
+        try:
+            fallback_words = shlex.split(fallback)
+        except ValueError:
+            fallback_words = fallback.split()
+        exec_cmd = " ".join(shlex.quote(word) for word in fallback_words) or fallback
 
     if args:
-        exec_cmd = f"{exec_cmd} {args.strip()}"
+        exec_cmd = f"{exec_cmd} {_shell_args(args)}"
 
     # Dispatch using the detected desktop environment
     try:

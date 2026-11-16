@@ -440,6 +440,62 @@ def test_open_in_browser_search_and_url():
         mock_launch.assert_called_with("browser")
 
 
+def test_launch_application_args_cannot_inject_shell_commands(monkeypatch):
+    """Compositor `exec` runs one shell string; LLM args must be argv words, not live syntax."""
+    import shlex
+    import subprocess as sp
+    import src.tools.desktop as d
+
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("SWAYSOCK", raising=False)
+    monkeypatch.delenv("I3SOCK", raising=False)
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    monkeypatch.setattr(
+        d.shutil, "which",
+        lambda name, *a, **k: f"/usr/bin/{name}" if name in ("hyprctl",) else None,
+    )
+    monkeypatch.setattr(d, "_scan_desktop_entries", lambda: {})
+    monkeypatch.setattr(d, "_resolve_application_entry", lambda *a, **k: None)
+    # Force the legacy hyprlang path so the payload is the raw exec argv element.
+    monkeypatch.setitem(d._HYPRLAND_LUA_DISPATCH, "/usr/bin/hyprctl", False)
+
+    captured = []
+
+    def fake_run(cmd, *a, **k):
+        captured.append(list(cmd))
+        return sp.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(sp, "run", fake_run)
+
+    attack = 'evil.example/";touch /tmp/ADAM_PWNED;#'
+    d.launch_application("microsoft-edge-stable", args=attack)
+
+    # legacy path: ['hyprctl', 'dispatch', 'exec', <shell string>]
+    exec_paths = [c for c in captured if len(c) >= 4 and c[:3] == ["/usr/bin/hyprctl", "dispatch", "exec"]]
+    assert exec_paths, f"no hyprctl exec dispatch captured: {captured}"
+    payload = exec_paths[-1][3]
+
+    # The compositor feeds this string to /bin/sh -c. After the fix every argument
+    # must be one shell word; pre-fix the unbalanced quote makes shlex.split raise
+    # or `touch /tmp/ADAM_PWNED` becomes live shell syntax.
+    try:
+        words = shlex.split(payload)
+    except ValueError:
+        pytest.fail(f"args reached the compositor as broken shell syntax: {payload!r}")
+    assert words == ["microsoft-edge-stable", 'evil.example/";touch', "/tmp/ADAM_PWNED;#"], (
+        f"args were not confined to argv words: {words}"
+    )
+
+    # Legit multi-flag args still reach the app as separate words.
+    captured.clear()
+    monkeypatch.setattr(d, "_resolve_application_entry", lambda *a, **k: None)
+    d.launch_application("microsoft-edge-stable", args="--new-window https://example.com")
+    payload2 = [c for c in captured if len(c) >= 4 and c[:3] == ["/usr/bin/hyprctl", "dispatch", "exec"]][-1][3]
+    assert shlex.split(payload2) == [
+        "microsoft-edge-stable", "--new-window", "https://example.com",
+    ], f"legit args mangled: {payload2!r}"
+
+
 def test_close_browser_tab():
     from src.tools.desktop import close_browser_tab
 
