@@ -272,6 +272,56 @@ def test_kill_process_reports_real_pids(monkeypatch):
     assert "Sent termination signal" in system_telemetry.kill_process("1234")
     assert "Sent termination signal" in system_telemetry.kill_process("SomeApp", force=True)
 
+
+@pytest.mark.parametrize(
+    "target",
+    ["it", "this", "the app", "window", ""],
+    ids=["it", "this", "the app", "window", "empty"],
+)
+def test_kill_process_pronoun_never_broadens_pkill(monkeypatch, target):
+    # kill_process's name path runs raw `pkill -f <target>` with no guard.
+    # A pronoun or empty target is a machine-wide signal: `pkill -f ""` matches
+    # every process (680 on this host) and `pkill -f it` matched 52, including
+    # dbus-broker and docker-init. Same closed class as close_application.
+    import subprocess as sp
+    from src.tools import system_telemetry
+
+    sent = []
+
+    def fake_run(argv, **kwargs):
+        sent.append(list(argv))
+        return sp.CompletedProcess(argv, returncode=0, stderr="")
+
+    monkeypatch.setattr(system_telemetry.subprocess, "run", fake_run)
+
+    reply = system_telemetry.kill_process(target, force=True)
+    broadening = [
+        argv for argv in sent
+        if argv[0] == "pkill" and any(
+            pat.lower() in ("it", "this", "the app", "window", "")
+            for pat in argv[argv.index("-f") + 1:]
+        )
+    ]
+    assert not broadening, f"kill_process({target!r}) broadened pkill: {sent}"
+    assert "Sent termination signal" not in reply
+
+
+def test_kill_process_named_target_still_signalls(monkeypatch):
+    import subprocess as sp
+    from src.tools import system_telemetry
+
+    sent = []
+
+    def fake_run(argv, **kwargs):
+        sent.append(list(argv))
+        return sp.CompletedProcess(argv, returncode=0, stderr="")
+
+    monkeypatch.setattr(system_telemetry.subprocess, "run", fake_run)
+
+    reply = system_telemetry.kill_process("stuckapp", force=True)
+    assert ["pkill", "-9", "-f", "stuckapp"] in sent
+    assert "Sent termination signal" in reply and "stuckapp" in reply
+
 def test_now_playing():
     res = get_now_playing()
     assert isinstance(res, str)

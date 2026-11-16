@@ -4,6 +4,8 @@ import subprocess
 import time
 from typing import Optional
 
+from src.tools.desktop import _UNNAMED_CLOSE_TARGETS
+
 
 def _read_cpu_counters() -> tuple[int, int] | None:
     try:
@@ -190,6 +192,15 @@ def kill_process(target: str, force: bool = False) -> str:
                 return f"Nothing was terminated: {detail[-1] if detail else f'PID {t} could not be signalled'}."
             return f"Sent termination signal to PID {t}."
         else:
+            # Same guard as _bounded_pkill: pkill -f matches whole command
+            # lines, so a pronoun or empty target ("it", "the app", "") signals
+            # unrelated processes machine-wide (52 here for "it", 680 for "").
+            if t.casefold() in _UNNAMED_CLOSE_TARGETS:
+                return (
+                    "I won't terminate processes by that name: it names no specific "
+                    "program and would signal unrelated processes machine-wide. "
+                    "Name one specific process, or give me its PID."
+                )
             result = subprocess.run(["pkill", flag, "-f", t], capture_output=True, text=True, check=False, timeout=5)
             if result.returncode != 0:
                 # pkill exits 1 when no process matched and 2 on usage/match errors.
