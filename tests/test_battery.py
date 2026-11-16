@@ -694,6 +694,54 @@ async def test_job_supervisor_start_and_cleanup():
 
 
 @pytest.mark.asyncio
+async def test_job_supervisor_collision_principals_do_not_share_log_or_clobber_job(monkeypatch, tmp_path):
+    """Distinct job_ids must not share one log file, and a repeated job_id must not clobber a live job."""
+    supervisor = HardenedJobSupervisor(
+        log_dir=str(tmp_path), workspace=str(tmp_path), downloads=str(tmp_path)
+    )
+
+    stop = asyncio.Event()
+    finish_now = set()
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+        async def wait(self):
+            if self.pid in finish_now:
+                return 0
+            await stop.wait()
+
+    spawned = []
+
+    async def fake_exec(*args, **kwargs):
+        proc = FakeProc(1000 + len(spawned))
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    # "render 1" and "render_1" sanitize to the same filename principal.
+    await supervisor.start_sandboxed_job("render 1", ["sleep", "5"])   # pid 1000
+    await supervisor.start_sandboxed_job("render_1", ["sleep", "5"])   # pid 1001
+    logs = {job["log_file"] for job in supervisor.active_jobs.values()}
+    assert len(logs) == 2, f"two live jobs share one log file: {logs}"
+
+    # A repeated job name must not displace the live job's tracked process:
+    # job 4 exits immediately, and its watcher pop must not retire job 3.
+    finish_now.add(1003)
+    await supervisor.start_sandboxed_job("encode", ["sleep", "5"])     # pid 1002
+    await supervisor.start_sandboxed_job("encode", ["sleep", "5"])     # pid 1003 (exits now)
+    await asyncio.sleep(0.2)
+    tracked_pids = {job["proc"].pid for job in supervisor.active_jobs.values()}
+    assert 1002 in tracked_pids, (
+        f"the live 'encode' job was untracked by a duplicate job_id: {tracked_pids}"
+    )
+
+    stop.set()
+    await asyncio.sleep(0.1)
+
+
+@pytest.mark.asyncio
 async def test_job_supervisor_closes_log_file_when_spawn_fails(monkeypatch, tmp_path):
     """A failed bwrap spawn must not leak the opened log fd."""
     supervisor = HardenedJobSupervisor(
