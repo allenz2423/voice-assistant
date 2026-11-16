@@ -917,7 +917,7 @@ def test_vad_noise_gate_suppresses_low_ambient_energy():
     assert prob == 0.0
 
 
-def test_vad_energy_gate_skips_neural_inference_and_resets_state():
+def test_vad_energy_gate_skips_neural_inference_without_resetting_context():
     from collections import deque
     import numpy as np
     from src.audio.vad import SileroVAD
@@ -938,23 +938,29 @@ def test_vad_energy_gate_skips_neural_inference_and_resets_state():
     vad.sample_rate = 16000
     vad.model = CountingModel()
     vad._quiet_context = deque(maxlen=8)
-    vad._energy_gated_silence = False
 
     low_energy = np.full(512, 0.001, dtype=np.float32)
     for _ in range(3):
         assert vad.is_speech(low_energy, use_energy_floor=True) == (False, 0.0)
     assert vad.model.inference_calls == 0
-    assert vad.model.reset_calls == 1
+    # A dip below the floor mid-sentence must not wipe the stateful model.
+    assert vad.model.reset_calls == 0
 
-    # Onset replays the cached silence once, preserving Silero context.
+    # Onset replays the cached quiet frames once, preserving Silero context.
     voice_energy = np.full(512, 0.01, dtype=np.float32)
     assert vad.is_speech(voice_energy, use_energy_floor=True) == (True, pytest.approx(0.9))
     assert vad.model.inference_calls == 4
 
+    # The withheld frames can also be scored on demand before an endpoint fires.
+    vad._quiet_context.append(low_energy.copy())
+    assert vad.confirm_pending(0.45) is True
+    assert vad.model.inference_calls == 5
+    assert vad.confirm_pending(0.45) is False
+
     # Disabling the energy floor retains the direct neural path.
     vad.reset()
     assert vad.is_speech(low_energy, use_energy_floor=False) == (True, pytest.approx(0.9))
-    assert vad.model.inference_calls == 5
+    assert vad.model.inference_calls == 6
 
 
 def test_numpy_silero_wrapper_matches_official_onnx_output():

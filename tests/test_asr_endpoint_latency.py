@@ -1,4 +1,6 @@
 from types import SimpleNamespace
+from collections import deque
+import threading
 
 import numpy as np
 
@@ -34,6 +36,9 @@ def test_audio_capture_finishes_two_80ms_chunks_earlier_at_600ms(monkeypatch):
         stream.chunk_size = 1280
         stream.is_assistant_speaking = False
         stream.ref_monitor = None
+        stream._recent_audio_chunks = deque()
+        stream._recent_audio_samples = 0
+        stream._recent_audio_lock = threading.Lock()
         stream.flush = lambda: None
 
         voiced = np.ones(stream.chunk_size, dtype=np.float32)
@@ -43,6 +48,7 @@ def test_audio_capture_finishes_two_80ms_chunks_earlier_at_600ms(monkeypatch):
         stream.vad = SimpleNamespace(
             reset=lambda: None,
             is_speech=lambda audio, **_kwargs: (bool(np.max(np.abs(audio))), 0.95),
+            confirm_pending=lambda threshold=0.25: False,
         )
 
         now = [0.0]

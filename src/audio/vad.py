@@ -59,17 +59,21 @@ class _NumpySileroOnnx:
 
 class SileroVAD:
     """Silero VAD v5 on CPU ONNX with optional acoustic energy gating."""
-    def __init__(self, sample_rate=16000):
+    # Chunks withheld by the energy floor are replayed before an endpoint can
+    # end a capture, so the ring must cover any plausible silence window at the
+    # configured chunk size (0.6-1.25 s endpoint timers, up to 80 ms chunks).
+    _QUIET_CONTEXT_SECONDS = 1.5
+
+    def __init__(self, sample_rate=16000, chunk_samples=512):
         self.sample_rate = sample_rate
         self.model = _NumpySileroOnnx(sample_rate)
-        self._quiet_context = deque(maxlen=8)
-        self._energy_gated_silence = False
+        maxlen = max(8, min(64, int(self._QUIET_CONTEXT_SECONDS * sample_rate / max(1, chunk_samples))))
+        self._quiet_context = deque(maxlen=maxlen)
         self.reset()
 
     def reset(self):
         self.model.reset_states()
         self._quiet_context.clear()
-        self._energy_gated_silence = False
 
     def is_speech(self, audio_chunk_16k: np.ndarray, threshold: float = 0.25, use_energy_floor: bool = True, energy_floor: float = 0.0025) -> tuple[bool, float]:
         """Calculates speech probability for 16kHz float32 audio frame with adaptive energy gating."""
@@ -77,28 +81,38 @@ class SileroVAD:
             return False, 0.0
 
         # Quiet chunks cannot pass the energy floor. Avoid running the neural
-        # model on them. Keep a small ring of recent quiet frames, then replay
-        # it once when speech energy returns so Silero retains onset context.
+        # model on them, but keep the model's running state intact: a brief dip
+        # below the floor is not the end of a sentence, and Silero only scores
+        # quiet trailing syllables with the context accumulated so far. Keep a
+        # small ring of recent quiet frames so `confirm_pending` can ask the
+        # model before an endpoint ends the capture mid-word.
         if use_energy_floor:
             energy = float(np.sqrt(np.mean(audio_chunk_16k**2)))
             if energy < energy_floor:
-                if not self._energy_gated_silence:
-                    self.model.reset_states()
-                    self._quiet_context.clear()
-                    self._energy_gated_silence = True
                 self._quiet_context.append(np.asarray(audio_chunk_16k, dtype=np.float32).copy())
                 return False, 0.0
-
-        if self._energy_gated_silence:
-            for quiet_chunk in self._quiet_context:
-                self._run_model(quiet_chunk)
-            self._quiet_context.clear()
-            self._energy_gated_silence = False
+            while self._quiet_context:
+                self._run_model(self._quiet_context.popleft())
 
         # Subframe in 512-sample blocks (32ms at 16kHz)
         max_prob = self._run_model(audio_chunk_16k)
 
         return max_prob >= threshold, max_prob
+
+    def confirm_pending(self, threshold: float) -> bool:
+        """Ask the model about frames the energy floor withheld from inference.
+
+        The floor skips work on plausible silence; it is not evidence that the
+        speaker stopped. Feeding the withheld frames in stream order keeps the
+        model's context continuous, which is exactly what lets it score quiet
+        trailing syllables of an ongoing sentence.
+        """
+        if not self._quiet_context:
+            return False
+        max_prob = 0.0
+        while self._quiet_context:
+            max_prob = max(max_prob, self._run_model(self._quiet_context.popleft()))
+        return max_prob >= threshold
 
     def _run_model(self, audio_chunk_16k: np.ndarray) -> float:
         """Run Silero across one chunk and return its maximum block score."""

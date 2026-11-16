@@ -1,0 +1,207 @@
+"""Reproduction for mid-word capture truncation on a quiet microphone.
+
+Ground truth (the user's own heard-capture WAVs): speech at 0.001-0.007 RMS was
+cut off mid-word because the capture's energy floor is anchored to *loudspeaker*
+output (`ref_monitor.speaker_rms * 0.40`). Frames below the floor never reached
+Silero, and the gate's `reset_states()` wiped the context that lets Silero score
+quiet trailing syllables (0.87-0.99 in-stream versus 0.03-0.10 in isolation), so
+the endpoint timer expired while the user was still speaking.
+"""
+
+import queue
+import threading
+from collections import deque
+
+import numpy as np
+
+from src.audio import stream as stream_module
+from src.audio.stream import AudioStreamManager
+from src.audio.vad import SileroVAD
+
+
+class _ContextualModel:
+    """Deterministic stand-in for Silero: scored audio is only confidently
+    speech once continuous context has accumulated, exactly like the real
+    model's hidden state."""
+
+    def __init__(self):
+        self.context = 0
+        self.inference_calls = 0
+        self.reset_calls = 0
+
+    def __call__(self, samples, _sample_rate):
+        self.inference_calls += 1
+        rms = float(np.sqrt(np.mean(np.asarray(samples, dtype=np.float32) ** 2)))
+        if rms <= 0.001:
+            self.context += 1
+            return np.asarray([[0.05]], dtype=np.float32)
+        # Quiet speech is only recognized as speech when context is preserved.
+        prob = 0.95 if self.context >= 4 else 0.10
+        self.context += 1
+        return np.asarray([[prob]], dtype=np.float32)
+
+    def reset_states(self):
+        self.reset_calls += 1
+        self.context = 0
+
+
+def _vad(model=None):
+    vad = SileroVAD.__new__(SileroVAD)
+    vad.sample_rate = 16000
+    vad.model = model or _ContextualModel()
+    vad._quiet_context = deque(maxlen=8)
+    return vad
+
+
+def _chunk(rms):
+    """32 ms chunk with a deterministic RMS (alternating sign, constant magnitude)."""
+    return np.full(512, rms, dtype=np.float32) * np.where(np.arange(512) % 2, -1.0, 1.0)
+
+
+class _LoudSpeakerMonitor:
+    """Desktop audio reference that pins the dynamic energy floor at 0.008."""
+
+    is_active = True
+    speaker_rms = 0.02
+
+    @staticmethod
+    def is_speaker_echo(_audio, threshold=0.35):
+        return False, 0.0
+
+
+def _fake_clock(monkeypatch, stream, chunks):
+    """Consume chunks at a fixed 32 ms pace so wall-clock timing is deterministic."""
+    clock = {"t": 0.0}
+
+    class _Clock:
+        @staticmethod
+        def time():
+            return clock["t"]
+
+        @staticmethod
+        def sleep(seconds):
+            clock["t"] += seconds
+
+    monkeypatch.setattr(stream_module, "time", _Clock)
+
+    pending = list(chunks)
+
+    def fake_get_chunk(timeout=0.1):
+        clock["t"] += 0.032
+        if not pending:
+            clock["t"] += max(0.0, timeout)
+            return None
+        return pending.pop(0)
+
+    monkeypatch.setattr(stream, "get_chunk", fake_get_chunk)
+    return stream
+
+
+def _capture(monkeypatch, chunks, vad, silence_duration=0.3):
+    stream = AudioStreamManager.__new__(AudioStreamManager)
+    stream.running = True
+    stream.sample_rate = 16000
+    stream.chunk_size = 512
+    stream.quench_until = 0.0
+    stream.is_assistant_speaking = False
+    stream.ref_monitor = _LoudSpeakerMonitor()
+    stream.audio_queue = queue.Queue()
+    stream._recent_audio_seconds = 5.0
+    stream._recent_audio_chunks = deque()
+    stream._recent_audio_samples = 0
+    stream._recent_audio_lock = threading.Lock()
+    stream._audio_tap = None
+    stream.flush = lambda: None
+    stream.vad = vad
+    return _fake_clock(monkeypatch, stream, chunks).record_utterance(
+        silence_duration=silence_duration,
+        max_duration=60.0,
+        idle_threshold=0.45,
+        speaking_threshold=0.88,
+    )
+
+
+def test_quiet_speech_below_the_floor_does_not_end_the_capture(monkeypatch):
+    """Loud desktop audio must not let a quiet speaker's sentence end the capture."""
+    loud = [_chunk(0.010) for _ in range(8)]     # above the 0.008 floor
+    quiet = [_chunk(0.0015) for _ in range(16)]  # below floor; model says speech
+    silence = [_chunk(0.0002) for _ in range(40)]  # below floor; model says silence
+
+    audio = _capture(monkeypatch, loud + quiet + silence, _vad())
+
+    spoken = (len(loud) + len(quiet)) * 512
+    assert len(audio) >= spoken, (
+        "capture ended while the model still scored the quiet tail as speech: "
+        f"kept {len(audio)} samples, expected at least {spoken}"
+    )
+    # The endpoint must still fire once the model agrees the sentence is over.
+    assert len(audio) < spoken + len(silence) * 512, (
+        "capture ignored the model's silence verdict and ran to max_duration"
+    )
+
+
+def test_energy_gate_keeps_model_context_across_quiet_frames():
+    """The floor may skip inference, but it must not reset the stateful model."""
+    model = _ContextualModel()
+    vad = _vad(model)
+
+    for index in range(6):
+        expected = index >= 4  # model needs accumulated context before confident
+        assert vad.is_speech(_chunk(0.010), threshold=0.45)[0] is expected
+    context_after_loud_speech = model.context
+
+    # Quiet syllables sit below the floor: withheld, not scored, and the model
+    # must not be reset in the middle of a sentence.
+    for _ in range(5):
+        assert vad.is_speech(_chunk(0.0015), threshold=0.45, energy_floor=0.008)[0] is False
+    assert model.reset_calls == 0
+    assert model.context == context_after_loud_speech
+
+    # Asking the model about the withheld frames scores them as speech *because*
+    # the context survived; a reset would have scored them 0.10.
+    assert vad.confirm_pending(0.45) is True
+    assert vad.confirm_pending(0.45) is False  # nothing withheld any more
+
+
+def test_quiet_silence_still_ends_the_capture(monkeypatch):
+    """The model override must not keep capturing genuine silence open."""
+    model = _ContextualModel()
+    loud = [_chunk(0.010) for _ in range(8)]
+    silence = [_chunk(0.0002) for _ in range(40)]
+
+    audio = _capture(monkeypatch, loud + silence, _vad(model))
+
+    assert len(audio) < (len(loud) + len(silence)) * 512, "genuine silence never ended capture"
+    assert len(audio) >= len(loud) * 512
+
+
+def _manager_with_recent(levels):
+    stream = AudioStreamManager.__new__(AudioStreamManager)
+    stream.sample_rate = 16000
+    stream.chunk_size = 512
+    stream.ref_monitor = _LoudSpeakerMonitor()
+    stream._recent_audio_seconds = 5.0
+    stream._recent_audio_chunks = deque(_chunk(rms) for rms in levels)
+    stream._recent_audio_samples = sum(len(c) for c in stream._recent_audio_chunks)
+    stream._recent_audio_lock = threading.Lock()
+    return stream
+
+
+def test_energy_floor_never_exceeds_the_microphones_own_speech_level():
+    """A loud desktop must not raise the VAD floor above a quiet user's voice.
+
+    Their mic speech sits at 0.004-0.006 RMS; a loudspeaker-anchored floor of
+    0.008-0.022 gates every frame as silence and the capture ends at the
+    endpoint timer mid-word (the 0.96-1.04 s wake-check fragments and the
+    truncated 0.80 s/2.00 s commands in the heard-capture archive).
+    """
+    stream = _manager_with_recent(levels=[0.005] * 20)
+    assert stream.ref_monitor.speaker_rms * 0.40 == 0.008
+    floor = stream.speech_energy_floor()
+    assert floor <= 0.005, f"floor {floor} exceeds the user's own speech RMS"
+
+
+def test_energy_floor_still_tracks_loud_desktop_when_mic_is_quiet():
+    """With no recent microphone speech the desktop-anchored floor still applies."""
+    stream = _manager_with_recent(levels=[0.0002] * 20)
+    assert stream.speech_energy_floor() == 0.008

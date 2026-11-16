@@ -156,7 +156,7 @@ class AudioStreamManager:
         self.sample_rate = sample_rate
         self.chunk_size = chunk_size  # 512 samples = 32ms at 16kHz
         self.pulse_idx = None
-        self.vad = SileroVAD(sample_rate=sample_rate)
+        self.vad = SileroVAD(sample_rate=sample_rate, chunk_samples=chunk_size)
         self.audio_queue = queue.Queue(maxsize=100)
         self.running = False
         self.stream = None
@@ -324,6 +324,36 @@ class AudioStreamManager:
             return np.zeros(0, dtype=np.float32)
         return np.concatenate(_take_audio_tail(chunks, take))
 
+    def speech_energy_floor(self) -> float:
+        """Energy floor for VAD gating, clamped to the microphone's own level.
+
+        The floor is an inference accelerator: frames below it never reach
+        Silero, so a floor above the speaker's own voice makes the assistant
+        deaf (every frame is "silence" and the capture ends at the endpoint
+        timer while the user is still mid-word). A loud desktop therefore may
+        raise the floor, but never past a fraction of recent *microphone*
+        speech energy.
+        """
+        if self.ref_monitor and self.ref_monitor.is_active:
+            floor = max(0.0035, min(0.022, self.ref_monitor.speaker_rms * 0.40))
+        else:
+            floor = 0.0025
+        speech_rms = self._recent_speech_rms()
+        if speech_rms > 0.0:
+            floor = min(floor, max(0.0025, speech_rms * 0.45))
+        return floor
+
+    def _recent_speech_rms(self) -> float:
+        """Upper-median RMS of recent mic chunks; 0.0 when nothing was captured."""
+        with self._recent_audio_lock:
+            chunks = list(self._recent_audio_chunks)
+        levels = [float(np.sqrt(np.mean(chunk ** 2))) for chunk in chunks]
+        levels = [value for value in levels if value > 0.0025]
+        if not levels:
+            return 0.0
+        levels.sort()
+        return levels[int(len(levels) * 0.6)]
+
     def quench(self, duration: float = 0.45):
         """Suppresses incoming audio for duration seconds to let room reflections and speaker audio decay."""
         self.quench_until = max(self.quench_until, time.time() + duration)
@@ -355,7 +385,7 @@ class AudioStreamManager:
         self.flush()
 
         threshold = speaking_threshold if self.is_assistant_speaking else idle_threshold
-        dynamic_floor = max(0.0035, min(0.022, self.ref_monitor.speaker_rms * 0.40)) if (self.ref_monitor and self.ref_monitor.is_active) else 0.0025
+        dynamic_floor = self.speech_energy_floor()
 
         frames = []
         speech_started = False
@@ -402,10 +432,26 @@ class AudioStreamManager:
                 if speech_started:
                     if silence_start is None:
                         silence_start = time.time()
+                        silence_frame_index = len(frames)
                     elif time.time() - silence_start >= silence_duration:
-                        # User stopped speaking
-                        endpoint_reason = "silence"
-                        break
+                        # The energy floor is only an accelerator: every frame it
+                        # withheld never reached the model, so "silence" here is
+                        # not evidence that the speaker stopped. Ask the model
+                        # about the withheld frames before cutting the speaker
+                        # off mid-word (quiet voices sit below a loudspeaker-
+                        # anchored floor, and Silero scores their trailing
+                        # syllables 0.87-0.99 once context is preserved).
+                        if self.vad.confirm_pending(threshold):
+                            silence_start = None
+                            emit_event(
+                                "audio.endpoint_recovered_speech", component="endpoint",
+                                status="ok",
+                                attributes={"effective_silence_s": float(silence_duration)},
+                            )
+                        else:
+                            # User stopped speaking
+                            endpoint_reason = "silence"
+                            break
                 else:
                     # Keep rolling window of pre-speech frames
                     if len(frames) > int(0.5 * self.sample_rate / self.chunk_size):

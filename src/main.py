@@ -1676,7 +1676,7 @@ class AdamDaemon:
                         pretrained_wake_triggered, wake_score = await self._predict_wake(chunk)
                         if pretrained_wake_triggered:
                             print(f"\n[Wake] Wake word detected! (Confidence: {wake_score:.2f})", flush=True)
-                    dynamic_floor = max(0.0035, min(0.022, self.stream.ref_monitor.speaker_rms * 0.40)) if (self.stream.ref_monitor and self.stream.ref_monitor.is_active) else 0.0025
+                    dynamic_floor = self.stream.speech_energy_floor()
                     is_speech, prob = await self._is_speech(
                         chunk,
                         threshold=self.config.audio.vad_threshold_idle,
