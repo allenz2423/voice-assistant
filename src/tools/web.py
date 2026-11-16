@@ -1,5 +1,6 @@
 """Web search and webpage fetching tools."""
 
+import http.client
 import ipaddress
 import json
 import re
@@ -115,11 +116,88 @@ class _ValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _ValidatingConnectMixin:
+    """Re-validate DNS at connect time and dial only the validated address.
+
+    `_validate_public_url` resolves the host before the request, but the
+    stdlib connection resolves it AGAIN when it connects: a short-TTL domain
+    can answer a public address for the gate and 127.0.0.1 (or
+    169.254.169.254) for the actual socket — DNS rebinding. Validating inside
+    connect() and dialing the exact validated address makes gate and
+    connection share one resolution. HTTPS keeps SNI and certificate checks
+    bound to the hostname.
+    """
+
+    def connect(self) -> None:
+        try:
+            infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        except (socket.gaierror, UnicodeError):
+            raise ValueError(_INTERNAL_TARGET) from None
+        if not infos or not all(_address_is_public(str(info[4][0])) for info in infos):
+            raise ValueError(_INTERNAL_TARGET)
+        # Every resolved address is dialed in order so a happy-eyeballs host
+        # that answers IPv6-first with a dead v6 record still connects,
+        # exactly like the stock connection would — but only to checked IPs.
+        last_error: OSError | None = None
+        for family, socktype, proto, _canon, sockaddr in infos:
+            try:
+                sock = socket.socket(family, socktype, proto)
+            except OSError as exc:
+                last_error = exc
+                continue
+            try:
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    sock.settimeout(self.timeout)
+                sock.connect(sockaddr)
+            except OSError as exc:
+                last_error = exc
+                sock.close()
+                continue
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            self.sock = sock
+            break
+        if self.sock is None:
+            if last_error is not None:
+                raise last_error
+            raise OSError(f"could not reach {self.host}")
+        if self._tunnel_host:
+            self._tunnel()
+
+
+class _ValidatingHTTPConnection(_ValidatingConnectMixin, http.client.HTTPConnection):
+    pass
+
+
+class _ValidatingHTTPSConnection(_ValidatingConnectMixin, http.client.HTTPSConnection):
+    def connect(self) -> None:
+        _ValidatingConnectMixin.connect(self)
+        self.sock = self._context.wrap_socket(
+            self.sock, server_hostname=self._tunnel_host or self.host
+        )
+
+
+class _ValidatingHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_ValidatingHTTPConnection, req)
+
+
+class _ValidatingHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ValidatingHTTPSConnection, req, context=self._context)
+
+
 def _build_opener() -> urllib.request.OpenerDirector:
     # proxy=None keeps system HTTP_PROXY from being used as a DNS-free redirect
     # pivot into internal ranges; validation runs on the literal URL instead.
+    # The custom connection classes re-validate DNS inside connect() and dial
+    # only the validated address, closing the gate-vs-socket rebinding window.
     return urllib.request.build_opener(
         _ValidatingRedirectHandler(),
+        _ValidatingHTTPHandler(),
+        _ValidatingHTTPSHandler(),
         urllib.request.ProxyHandler({}),
     )
 

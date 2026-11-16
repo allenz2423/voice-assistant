@@ -1,3 +1,4 @@
+import socket
 import urllib.request
 from io import BytesIO
 from unittest.mock import MagicMock, patch
@@ -141,6 +142,95 @@ def test_fetch_webpage_revalidates_redirect_target(monkeypatch):
 
 def test_fetch_webpage_empty():
     assert "Please provide a valid URL" in fetch_webpage("")
+
+
+@pytest.mark.parametrize("url", [
+    "http://rebind.example/latest/meta-data/",
+    "https://rebind.example/latest/meta-data/",
+])
+def test_fetch_webpage_refuses_dns_rebinding_at_connect_time(url, monkeypatch):
+    """A host that flips to loopback between validation and connect must not be dialed.
+
+    Pre-flight `_validate_public_url` resolves the host (answer 1: public) and
+    passes; the stdlib connection resolves it AGAIN at connect time (answer 2:
+    127.0.0.1) — classic DNS rebinding: the gate saw a public site, the socket
+    reaches the local Ollama/sidecar port. The opener must validate inside the
+    connection itself and dial only the validated address.
+    """
+    connects: list[tuple] = []
+    answers = [
+        ("93.184.216.34", 0),   # gate resolution: public
+        ("127.0.0.1", 0),       # connect-time resolution: rebinding attack
+    ]
+
+    def fake_getaddrinfo(host, port, *_args, **_kwargs):
+        address = answers.pop(0) if answers else ("93.184.216.34", 0)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address[0], port or 80))]
+
+    class _RefusingSocket:
+        def settimeout(self, _timeout):
+            pass
+
+        def connect(self, sockaddr):
+            connects.append(sockaddr)
+            raise ConnectionRefusedError("no service listening (test)")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: _RefusingSocket())
+
+    result = fetch_webpage(url)
+
+    assert connects == [], f"opener dialed the connect-time rebinding answer: {connects}"
+    assert "Could not fetch webpage" in result
+
+
+def test_validating_connection_dials_only_the_validated_address(monkeypatch):
+    """TLS must stay bound to the hostname while the socket is pinned to the checked IP.
+
+    Pinning the connection to the validated address only counts as a fix if
+    certificate/SNI hostname verification is untouched; dialing the literal IP
+    with `server_hostname` set to the IP would break HTTPS verification.
+    """
+    from src.tools.web import _ValidatingHTTPSConnection
+
+    connects: list[tuple] = []
+    wrapped: dict = {}
+
+    class _Socket:
+        def settimeout(self, _timeout):
+            pass
+
+        def setsockopt(self, *args):
+            pass
+
+        def connect(self, sockaddr):
+            connects.append(sockaddr)
+
+        def close(self):
+            pass
+
+    class _Context:
+        def wrap_socket(self, sock, server_hostname=None):
+            wrapped["server_hostname"] = server_hostname
+            return sock
+
+    monkeypatch.setattr(
+        socket, "getaddrinfo",
+        lambda host, port, *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: _Socket())
+
+    connection = _ValidatingHTTPSConnection("example.com", 443)
+    connection._context = _Context()
+    connection.connect()
+
+    assert connects == [("93.184.216.34", 443)], connects
+    assert wrapped["server_hostname"] == "example.com", (
+        "cert verification would run against the pinned IP, not the hostname"
+    )
 
 
 def test_search_google_news_parsing():
