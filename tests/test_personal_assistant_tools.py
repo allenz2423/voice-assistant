@@ -180,6 +180,46 @@ def test_audio_and_kill_tools_bound_hung_helpers():
         assert isinstance(devices, str)
         assert all(kwargs.get("timeout") for _, kwargs in calls), "a pactl call had no timeout"
 
+
+def test_kill_process_reports_failed_signals(monkeypatch):
+    # kill(1)/pkill(1) exit non-zero when nothing was signalled (missing PID,
+    # no name match, EPERM). The old check=False + ignored returncode returned
+    # "Sent termination signal ..." for all of them, so Adam told the user the
+    # process was terminated when it was still running.
+    import subprocess as sp
+    from src.tools import system_telemetry
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "kill":
+            return sp.CompletedProcess(
+                argv, returncode=1,
+                stderr="kill: sending signal to 999999 failed: No such process\n",
+            )
+        return sp.CompletedProcess(argv, returncode=1, stderr="")
+
+    monkeypatch.setattr(system_telemetry.subprocess, "run", fake_run)
+
+    missing_pid = system_telemetry.kill_process("999999")
+    assert "Sent termination" not in missing_pid
+    assert "999999" in missing_pid and "No such process" in missing_pid
+
+    no_match = system_telemetry.kill_process("definitely-no-such-proc-zzq")
+    assert "Sent termination" not in no_match
+    assert "definitely-no-such-proc-zzq" in no_match
+    assert "no running process" in no_match.lower()
+
+
+def test_kill_process_reports_real_pids(monkeypatch):
+    import subprocess as sp
+    from src.tools import system_telemetry
+
+    def fake_run(argv, **kwargs):
+        return sp.CompletedProcess(argv, returncode=0, stderr="")
+
+    monkeypatch.setattr(system_telemetry.subprocess, "run", fake_run)
+    assert "Sent termination signal" in system_telemetry.kill_process("1234")
+    assert "Sent termination signal" in system_telemetry.kill_process("SomeApp", force=True)
+
 def test_now_playing():
     res = get_now_playing()
     assert isinstance(res, str)

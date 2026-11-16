@@ -184,10 +184,16 @@ def kill_process(target: str, force: bool = False) -> str:
     flag = "-9" if force else "-15"
     try:
         if t.isdigit():
-            subprocess.run(["kill", flag, t], check=False, timeout=5)
+            result = subprocess.run(["kill", flag, t], capture_output=True, text=True, check=False, timeout=5)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "").strip().splitlines()
+                return f"Nothing was terminated: {detail[-1] if detail else f'PID {t} could not be signalled'}."
             return f"Sent termination signal to PID {t}."
         else:
-            subprocess.run(["pkill", flag, "-f", t], check=False, timeout=5)
+            result = subprocess.run(["pkill", flag, "-f", t], capture_output=True, text=True, check=False, timeout=5)
+            if result.returncode != 0:
+                # pkill exits 1 when no process matched and 2 on usage/match errors.
+                return f"Nothing was terminated: no running process matches '{t}'."
             return f"Sent termination signal to processes matching '{t}'."
     except subprocess.TimeoutExpired:
         # kill/pkill only block on an unresponsive PID or a wedged procfs; never
