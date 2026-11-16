@@ -740,6 +740,78 @@ def test_close_application_pronoun_never_broadsens_pkill(backend_cls, target, mo
     assert not any(command[0] == "pkill" for command in calls)
 
 
+@pytest.mark.parametrize(
+    "backend_cls", [HyprlandBackend, SwayBackend, GenericDesktopBackend]
+)
+@pytest.mark.parametrize("target", ["it", "", "   ", "It", "THE ACTIVE WINDOW"])
+def test_close_application_pronoun_never_fuzzy_closes_wrong_window(backend_cls, target, monkeypatch):
+    # A pronoun ("it", empty, "the active window") means the ACTIVE window.
+    # These backends, after their active-window attempt, fed the RAW pronoun to
+    # _find_best_window, which substring-matches: target "it" matches every
+    # window whose class/title contains those letters (kitty, "Document
+    # Writer.txt", ...), so one failed "close this window" closed an unrelated
+    # window instead. A pronoun must never reach the fuzzy window matcher.
+    import src.tools.desktop as desktop
+
+    calls = []
+    dispatches = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        if command[:3] == ["swaymsg", "-t", "get_tree"]:
+            # One unrelated window that a raw "it" substring-matches.
+            return MagicMock(
+                returncode=0,
+                stdout=json.dumps({
+                    "type": "root", "nodes": [{
+                        "type": "workspace", "name": "1", "nodes": [{
+                            "type": "con", "id": 4242, "app_id": "kitty",
+                            "name": "Document Writer.txt", "focused": False,
+                        }],
+                    }],
+                }),
+                stderr="",
+            )
+        if command[:2] == ["hyprctl", "clients"]:
+            return MagicMock(
+                returncode=0,
+                stdout=json.dumps([
+                    {"address": "0xdeadbeef", "class": "kitty", "title": "Document Writer.txt"},
+                ]),
+                stderr="",
+            )
+        if command[:2] == ["wmctrl", "-l"]:
+            return MagicMock(
+                returncode=0,
+                stdout="0x00a00001  0 host kitty   Document Writer.txt\n",
+                stderr="",
+            )
+        return MagicMock(returncode=1, stdout="", stderr="")
+
+    def fake_dispatch(legacy_dispatch, legacy_args="", *, lua_expression, environ=None):
+        dispatches.append((legacy_dispatch, legacy_args))
+        return MagicMock(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: f"/usr/bin/{cmd}")
+    monkeypatch.setattr(desktop, "_hyprland_dispatch", fake_dispatch)
+
+    result = backend_cls().close_application(target)
+
+    close_targets = []
+    for command, _ in calls:
+        joined = " ".join(command)
+        if "con_id" in joined and "kill" in joined:
+            close_targets.append(command)
+        elif command[:3] == ["wmctrl", "-i", "-c"]:
+            close_targets.append(command)
+    close_targets += [d for d in dispatches if d[0] == "closewindow"]
+    assert not close_targets, (
+        f"{backend_cls.__name__}.close_application({target!r}) fuzzy-closed an unrelated window: {close_targets}"
+    )
+    assert "Closed window for" not in result, result
+
+
 @pytest.mark.parametrize("target", ["it", "", "   ", "It", "THE ACTIVE WINDOW"])
 def test_i3_close_application_never_sends_window_class_kill(target, monkeypatch):
     # i3 translates pronoun/empty targets into `i3-msg kill` for the active

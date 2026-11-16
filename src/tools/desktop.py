@@ -643,6 +643,12 @@ def _find_best_window(target: str, windows: list[dict]) -> Optional[dict]:
     norm_target = re.sub(r"[^a-z0-9]", "", clean_target)
     if not norm_target:
         return None
+    # A pronoun names no application, so it must never be substring-matched:
+    # "it" is contained in the class of every kitty window, so a failed
+    # "close this window" would close (or focus, or move) an unrelated one.
+    # Callers translate these into the *active* window instead.
+    if clean_target in _UNNAMED_CLOSE_TARGETS:
+        return None
 
     # 1. Direct address match
     if clean_target.startswith("0x"):
