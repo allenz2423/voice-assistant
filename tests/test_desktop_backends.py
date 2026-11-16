@@ -691,3 +691,50 @@ def test_close_application_pkill_fallback_is_bounded(backend_cls, expect, monkey
     for command, kwargs in pkills:
         assert command[:2] == ["pkill", "-f"]
         assert kwargs.get("timeout"), f"{backend_cls.__name__} pkill had no timeout"
+
+
+@pytest.mark.parametrize(
+    "backend_cls",
+    [
+        HyprlandBackend,
+        SwayBackend,
+        I3Backend,
+        NiriBackend,
+        KdePlasmaBackend,
+        GnomeBackend,
+        CosmicBackend,
+        GenericDesktopBackend,
+    ],
+)
+@pytest.mark.parametrize("target", ["it", "", "   ", "It", "THE ACTIVE WINDOW"])
+def test_close_application_pronoun_never_broadsens_pkill(backend_cls, target, monkeypatch):
+    # close_application's compositor paths translate pronouns ("it", "this
+    # window", empty target) into the ACTIVE window. When that path misses, the
+    # pkill fallback used to forward the *raw* pronoun: `pkill -f "it"` matches
+    # any process whose full command line contains "it" (52 on this host,
+    # including dbus-broker and docker-init), and `pkill -f ""` matches every
+    # process (680 here, everything but PID 1). A single "close this window"
+    # whose compositor call failed would SIGTERM the desktop session and Adam's
+    # own dependencies. The fallback must never run without a specific target.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        if command[0] == "pkill":
+            raise AssertionError(
+                f"pkill broadened to pattern {command[-1]!r}: would signal unrelated processes"
+            )
+        # Compositor helpers all miss so the fallback path is exercised.
+        return MagicMock(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+    monkeypatch.setattr(desktop.shutil, "which", lambda cmd: None if cmd == "wmctrl" else f"/usr/bin/{cmd}")
+    monkeypatch.setattr(desktop, "_hyprland_dispatch", lambda *a, **k: MagicMock(returncode=1, stdout="", stderr=""))
+
+    result = backend_cls().close_application(target)
+    # Honest failure instead of a machine-wide SIGTERM: no pkill may fire and
+    # the reply must not claim processes were closed.
+    assert "Closed processes matching" not in result, result
+    assert not any(command[0] == "pkill" for command in calls)

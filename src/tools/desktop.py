@@ -699,16 +699,49 @@ def _find_qdbus() -> Optional[str]:
 # Compositor / Desktop Environment Backends
 # ---------------------------------------------------------------------------
 
-def _bounded_pkill(pattern: str) -> None:
-    """Best-effort pkill with a hard cap. close_application runs under the
-    shared desktop-action lock (_run_desktop_action); pkill scans every
-    /proc/<pid>, so a wedged process can block it indefinitely and starve all
-    desktop tools (same wedge class as kill_process). pkill has already sent
-    its signals when it hangs, so timeout is handled silently."""
+# Targets that name no application: the compositor backends translate these
+# into the *active window*. Forwarding them to `pkill -f` instead would
+# broaden a "close this window" request across the whole machine: the empty
+# pattern matches every process (680 on this host, everything but PID 1) and
+# one- or two-word pronouns like "it" match any command line containing them
+# (52 here, including dbus-broker and docker-init).
+_UNNAMED_CLOSE_TARGETS = {
+    "it",
+    "this",
+    "active",
+    "current",
+    "this window",
+    "active window",
+    "focused window",
+    "the app",
+    "the window",
+    "the active window",
+    "the focused window",
+    "the current window",
+    "app",
+    "application",
+    "window",
+}
+
+
+def _bounded_pkill(pattern: str) -> bool:
+    """Best-effort pkill with a hard cap; True when a specific pattern ran.
+
+    close_application runs under the shared desktop-action lock
+    (_run_desktop_action); pkill scans every /proc/<pid>, so a wedged process
+    can block it indefinitely and starve all desktop tools (same wedge class
+    as kill_process). pkill has already sent its signals when it hangs, so
+    timeout is handled silently. A blank or pronoun target is refused: it
+    would signal unrelated processes machine-wide.
+    """
+    clean = (pattern or "").strip()
+    if not clean or clean.casefold() in _UNNAMED_CLOSE_TARGETS:
+        return False
     try:
-        subprocess.run(["pkill", "-f", pattern], check=False, timeout=5)
+        subprocess.run(["pkill", "-f", clean], check=False, timeout=5)
     except subprocess.TimeoutExpired:
         pass
+    return True
 
 
 class BaseDesktopBackend:
@@ -745,7 +778,8 @@ class BaseDesktopBackend:
         return f"Workspace management is not supported on {self.name}."
 
     def close_application(self, app_name: str) -> str:
-        _bounded_pkill(app_name)
+        if not _bounded_pkill(app_name):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def list_windows(self) -> str:
@@ -927,7 +961,8 @@ class HyprlandBackend(BaseDesktopBackend):
                     return f"Closed window for {title[:40]}."
         except Exception:
             pass
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def list_windows(self) -> str:
@@ -1212,7 +1247,8 @@ class SwayBackend(BaseDesktopBackend):
                         return f"Closed window for '{match['title'][:40]}' in Sway."
         except Exception:
             pass
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def list_windows(self) -> str:
@@ -1358,7 +1394,8 @@ class I3Backend(BaseDesktopBackend):
         res = subprocess.run(["i3-msg", f"[class=\"(?i).*{target}.*\"] kill"], capture_output=True, text=True, timeout=1)
         if res.returncode == 0:
             return f"Closed window matching '{app_name}' in i3."
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def list_windows(self) -> str:
@@ -1470,7 +1507,8 @@ class NiriBackend(BaseDesktopBackend):
         res = subprocess.run(["niri", "msg", "action", "close-window"], capture_output=True, text=True, timeout=2)
         if res.returncode == 0:
             return f"Closed window matching '{target}' in Niri."
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def swap_windows(self, window_one: str, window_two: str) -> str:
@@ -1725,7 +1763,8 @@ class KdePlasmaBackend(BaseDesktopBackend):
                     subprocess.run(["wmctrl", "-i", "-c", match["id"]], check=False)
                     return f"Closed window for '{match['title'][:40]}' in KDE Plasma."
 
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def list_windows(self) -> str:
@@ -1907,7 +1946,8 @@ class GnomeBackend(BaseDesktopBackend):
             else:
                 subprocess.run(["wmctrl", "-c", target], check=False)
                 return f"Closed window matching '{target}' in GNOME."
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def capture_screenshot(self) -> bytes:
@@ -2077,7 +2117,8 @@ class GenericDesktopBackend(BaseDesktopBackend):
                         return f"Closed window for '{match['title'][:40]}'."
             except Exception:
                 pass
-        _bounded_pkill(target)
+        if not _bounded_pkill(target):
+            return "I couldn't close that window, and I won't send stop signals without knowing which application to close."
         return f"Closed processes matching '{app_name}'."
 
     def list_windows(self) -> str:
