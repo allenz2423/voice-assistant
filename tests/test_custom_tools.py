@@ -360,3 +360,22 @@ async def test_step_timeout_kills_the_whole_step_process_group(tmp_path):
         assert not leaked_bg, f"background step orphaned {leaked_bg} past its timeout"
     finally:
         _kill_all(_sleep_pids("317") + _sleep_pids("318"))
+
+
+@pytest.mark.asyncio
+async def test_python_tool_success_message_survives_none_return(tmp_path):
+    """Documented success_message must win even when the handler returns None."""
+    py_tool = tmp_path / "quiet_tool.py"
+    py_tool.write_text("""
+from src.tools.custom import tool
+
+@tool(
+    description="Quiet handler",
+    success_message="Build for {project} completed successfully.",
+)
+def quiet_handler(project: str = "app"):
+    return None
+""")
+    mgr = CustomToolManager(config_path="nonexistent.yaml", custom_dirs=[str(tmp_path)])
+    result = await mgr.execute("quiet_handler", {"project": "voice-assistant"})
+    assert result == "Build for voice-assistant completed successfully."

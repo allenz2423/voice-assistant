@@ -427,7 +427,9 @@ class CustomToolManager:
                 else:
                     res = await asyncio.wait_for(asyncio.to_thread(func_call), timeout=float(tool.timeout))
 
-            return success_msg or str(res) if res is not None else "Done."
+            if success_msg:
+                return success_msg
+            return str(res) if res is not None else "Done."
         except asyncio.TimeoutError:
             err = f"Custom Python tool '{tool.name}' timed out after {tool.timeout}s."
             print(f"[CustomTool:{tool.name}] {err}")
