@@ -440,6 +440,29 @@ class AdamDaemon:
         with self._vad_lock:
             return self.stream.vad.is_speech(audio_chunk, **kwargs)
 
+    async def _confirm_pending_speech(self, threshold: float) -> bool:
+        return await asyncio.to_thread(self._confirm_pending_speech_serialized, threshold)
+
+    def _confirm_pending_speech_serialized(self, threshold: float) -> bool:
+        """Score energy-floor-withheld frames before believing a pause.
+
+        Same gate as `record_utterance`: frames below the energy floor never
+        reach Silero, so "silence" counted from them is not evidence the
+        speaker stopped. Without this replay, a quiet interruption gets cut off
+        mid-word by the pause timer and the truncated snippet fails wake-word
+        matching, so the user's stop is silently lost.
+        """
+        with self._vad_lock:
+            confirm = getattr(self.stream.vad, "confirm_pending", None)
+            if not callable(confirm):
+                return False
+            try:
+                return bool(confirm(threshold))
+            except Exception:
+                # A failed replay must not wedge interruption handling; the
+                # pause stands and behaves like the pre-fix path.
+                return False
+
     async def _predict_wake(self, audio_chunk: np.ndarray) -> tuple[bool, float]:
         return await asyncio.to_thread(self._predict_wake_serialized, audio_chunk)
 
@@ -1314,6 +1337,15 @@ class AdamDaemon:
 
             # 5. Evaluate speech when user pauses or reaches max speech length
             has_paused = (silence_samples >= pause_samples_needed)
+            if has_paused and await self._confirm_pending_speech(
+                self.config.audio.vad_threshold_speaking
+            ):
+                # Frames below the energy floor never reached Silero and were
+                # counted as silence. Ask the model about them before treating
+                # the pause as real, exactly like record_utterance does; a
+                # quiet speaker's interruption must not be truncated mid-word.
+                silence_samples = 0
+                has_paused = False
             reached_cap = (speech_samples >= max_continuous_speech)
 
             if speech_samples >= min_speech_samples and (has_paused or reached_cap):

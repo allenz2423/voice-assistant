@@ -172,3 +172,111 @@ async def test_execute_turn_transitions_to_new_command_on_interrupt():
 
     # Both initial command and subsequent command should have been attempted
     assert executed_commands == ["build linux kernel", "check system status"]
+
+
+@pytest.mark.asyncio
+async def test_quiet_interrupt_is_not_truncated_by_the_energy_floor():
+    """A quiet interruption must not be truncated by the energy floor's pause.
+
+    The monitor calls `vad.is_speech` with the energy floor on, so quiet
+    syllables never reach the model and count as silence. The barge-in monitor
+    never replays those withheld frames with `confirm_pending` (the capture
+    path does — see test_quiet_speech_capture.py), so the pause timer fires
+    while the user is still speaking, the snippet ends mid-word, and the
+    interrupted command is truncated: "open firefox" arrives as "open firew".
+    """
+    import numpy as np
+    from collections import deque
+
+    from src.audio.vad import SileroVAD
+
+    class _Model:
+        """Scores quiet speech 0.95 and true silence 0.05 by frame energy."""
+
+        def __call__(self, samples, _sample_rate):
+            rms = float(np.sqrt(np.mean(np.asarray(samples, dtype=np.float32) ** 2)))
+            return np.asarray([[0.95 if rms > 0.0005 else 0.05]], dtype=np.float32)
+
+        def reset_states(self):
+            pass
+
+    vad = SileroVAD.__new__(SileroVAD)
+    vad.sample_rate = 16000
+    vad.model = _Model()
+    vad._quiet_context = deque(maxlen=94)
+
+    def chunk(rms):
+        return np.full(512, rms, dtype=np.float32) * np.where(np.arange(512) % 2, -1.0, 1.0)
+
+    loud = 12      # "hey adam", above the 0.0025 default floor
+    quiet = 24     # "open firefox" spoken quietly (below the floor)
+    silence = 80   # real room silence after the phrase
+    pending = deque(
+        [chunk(0.010)] * loud + [chunk(0.0015)] * quiet + [chunk(0.0002)] * silence
+    )
+
+    def fake_get_chunk(timeout=0.04):
+        return pending.popleft() if pending else None
+
+    async def fake_is_speech(audio_chunk, **kwargs):
+        return vad.is_speech(audio_chunk, **kwargs)
+
+    async def fake_confirm_pending(threshold):
+        return vad.confirm_pending(threshold)
+
+    app = MagicMock(spec=AdamDaemon)
+    app.running = True
+    app.stream = MagicMock()
+    app.stream.sample_rate = 16000
+    app.stream.is_assistant_speaking = False
+    app.stream.get_chunk = fake_get_chunk
+    app.stream.vad = vad
+    app._is_speech = fake_is_speech
+    app._confirm_pending_speech = fake_confirm_pending
+    app.tts = MagicMock()
+    app.tts.pending_barge_in_text = None
+    app.earcon = MagicMock()
+    app.brain = MagicMock()
+    app.speaker_verifier = None
+    app.wake = MagicMock()
+
+    def fake_transcribe(audio):
+        # The phrase is complete only when every quiet syllable made it in.
+        if len(audio) >= (loud + quiet) * 512:
+            return "hey adam open firefox"
+        return "hey adam open firew"
+
+    app._transcribe_wake_candidate = MagicMock(side_effect=fake_transcribe)
+    app.wake.match_explicit_wake_word.side_effect = lambda text: (
+        (True, "open firefox") if text.endswith("firefox") else (False, "")
+    )
+    app.config = SimpleNamespace(audio=SimpleNamespace(
+        vad_threshold_speaking=0.5,
+        vad_silence_duration=0.6,
+        max_utterance_seconds=60.0,
+    ))
+
+    async def fake_long_task():
+        # Pre-fix, the truncated snippet fails wake matching and the monitor
+        # polls until this task ends; keep the failing proof fast.
+        await asyncio.sleep(3.0)
+
+    react_task = asyncio.create_task(fake_long_task())
+    # Pre-fix the truncated snippet fails wake matching and the monitor keeps
+    # polling until the task ends; cap that path so the proof stays fast.
+    try:
+        interrupted, interrupt_cmd = await AdamDaemon._monitor_execution_interrupt(app, react_task)
+    finally:
+        if not react_task.done():
+            react_task.cancel()
+
+    assert interrupted is True, (
+        "quiet interruption never triggered: the pause fired mid-phrase and the "
+        "truncated snippet failed wake matching, so the user's stop was lost "
+        f"(transcribed {[c.args[0] if c.args else '' for c in app._transcribe_wake_candidate.call_args_list]})"
+    )
+    assert interrupt_cmd == "open firefox", (
+        f"interruption truncated to {interrupt_cmd!r}: the pause timer ended the "
+        "snippet on energy-floor-gated quiet syllables instead of asking the "
+        "model about them (confirm_pending) first"
+    )
