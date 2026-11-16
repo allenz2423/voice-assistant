@@ -1111,3 +1111,13 @@ async def test_kokoro_synthesis_does_not_fall_through_to_piper(monkeypatch):
     assert len(played) == 1
     assert len(subprocess_calls) == 0
 
+
+    # Pre-fix: the search branch shares the inversion at manager.py:639.
+    searched = json.loads(
+        await brain._execute_tool(
+            "manage_memory", {"action": "search", "query": "grocery note", "limit": -5}
+        )
+    )
+    assert searched["ok"] is True and searched["count"] <= 1, (
+        f"negative limit inverted search: {searched['count']} matches"
+    )

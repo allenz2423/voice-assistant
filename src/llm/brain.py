@@ -5324,13 +5324,13 @@ class AdamBrain:
             elif action == "search":
                 query = str(args.get("query") or args.get("text", "")).strip()
                 category = args.get("category")
-                limit = int(args.get("limit", 3))
+                limit = max(1, _int_arg(args, "limit", 3))
                 results = await asyncio.to_thread(self.memory_mgr.search, query, limit=limit, category=category)
                 items = [{"id": r.id, "text": r.text, "category": r.category, "score": round(r.score, 3)} for r in results]
                 return json.dumps({"ok": True, "count": len(items), "matches": items}, ensure_ascii=False)
             elif action == "list":
                 category = args.get("category")
-                limit = int(args.get("limit", 20))
+                limit = max(1, _int_arg(args, "limit", 20))
                 memories = await asyncio.to_thread(self.memory_mgr.list_memories, category=category, limit=limit)
                 items = [{"id": m.id, "text": m.text, "category": m.category, "created_at": m.created_at} for m in memories]
                 return json.dumps({"ok": True, "count": len(items), "memories": items}, ensure_ascii=False)
