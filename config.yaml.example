@@ -164,8 +164,8 @@ execution:
   workspace_dir: "~/workspace"
   downloads_dir: "~/Downloads"
   jobs_log_dir: "~/.local/state/adam/jobs"
-  max_log_mb: 50
-  preferred_video_codec: "av1"
+  max_log_mb: 50 # Cap on retained finished-job logs (oldest pruned first; 0 disables)
+  preferred_video_codec: "av1" # Default target for transcode_video when no codec is specified
 
 telemetry:
   enabled: false # Optional JSONL runtime event logging for latency and token telemetry

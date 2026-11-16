@@ -1,4 +1,5 @@
 import pytest
+import os
 import re
 import asyncio
 from pathlib import Path
@@ -768,6 +769,70 @@ async def test_job_supervisor_closes_log_file_when_spawn_fails(monkeypatch, tmp_
     assert opened[0].closed, "log file handle leaked after failed spawn"
 
 
+@pytest.mark.asyncio
+async def test_job_supervisor_prunes_finished_job_logs_to_max_log_mb(monkeypatch, tmp_path):
+    """execution.max_log_mb must cap finished job logs; live job logs stay untouched."""
+    supervisor = HardenedJobSupervisor(
+        log_dir=str(tmp_path), workspace=str(tmp_path), downloads=str(tmp_path),
+        max_log_mb=0.01,
+    )
+
+    stop = asyncio.Event()
+    finish_now = set()
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+        async def wait(self):
+            if self.pid in finish_now:
+                return 0
+            await stop.wait()
+
+    async def fake_exec(*args, **kwargs):
+        proc = FakeProc(1000 + len(spawned))
+        spawned.append(proc)
+        return proc
+
+    spawned = []
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    for name in ("a", "b", "c"):
+        finish_now.add(1000 + len(spawned))
+        await supervisor.start_sandboxed_job(name, ["sleep", "1"])
+    await asyncio.sleep(0.2)
+    assert supervisor.active_jobs == {}
+
+    logs = sorted(tmp_path.glob("*.log"))
+    assert len(logs) == 3
+    # Deterministic mtimes: a oldest, c newest.
+    for offset, path in enumerate(logs):
+        os.utime(path, (1_700_000_000 + offset, 1_700_000_000 + offset))
+        path.write_bytes(b"x" * 6000)
+
+    # The documented cap: 0.01 MB = 10485 bytes; three 6000-byte logs = 18000.
+    supervisor._prune_finished_logs()
+    remaining = sorted(tmp_path.glob("*.log"))
+    total = sum(p.stat().st_size for p in remaining)
+    assert total <= int(0.01 * 1024 * 1024), (
+        f"finished job logs exceed max_log_mb: {[p.name for p in remaining]} total {total}"
+    )
+    assert logs[-1].is_file(), "the newest finished log must survive pruning"
+
+    # A live job's log is never deleted, even over budget.
+    live = await supervisor.start_sandboxed_job("live", ["sleep", "30"])
+    live_log = tmp_path / "live.log"
+    assert live_log.is_file(), "live job log missing"
+    live_log.write_bytes(b"y" * 6000)
+    (tmp_path / "old_finished.log").write_bytes(b"z" * 20000)
+    supervisor._prune_finished_logs()
+    assert live_log.is_file(), "pruning deleted a live job's log"
+    assert not (tmp_path / "old_finished.log").exists(), (
+        "pruning left an over-budget finished log in place"
+    )
+    stop.set()
+    await asyncio.sleep(0.1)
+
+
 # ==============================================================================
 # 10. CONFIRMATION WATCHDOG EXPIRY TESTS
 # ==============================================================================
@@ -1155,3 +1220,40 @@ async def test_manage_memory_limit_cannot_invert_results(tmp_path):
     assert searched["ok"] is True and searched["count"] <= 1, (
         f"negative limit inverted search: {searched['count']} matches"
     )
+
+
+@pytest.mark.asyncio
+async def test_transcode_defaults_to_preferred_video_codec(tmp_path):
+    """transcode_video without target_codec must honor execution.preferred_video_codec."""
+    config = load_config()
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    (downloads / "video.mkv").write_bytes(b"x")
+    config.execution.downloads_dir = str(downloads)
+    config.execution.workspace_dir = str(tmp_path / "ws")
+    config.execution.preferred_video_codec = "hevc"
+
+    requested = []
+
+    class FakeProbe:
+        async def select_transcode_parameters(self, target_codec):
+            return {"encoder": "x", "args": ["-c:v", target_codec], "reason": ""}
+
+    class FakeConfirmation:
+        async def request_confirmation(self, action_payload=None, prompt_text=""):
+            requested.append(action_payload)
+
+    brain = AdamBrain(config, None, FakeProbe(), FakeConfirmation(), None)
+    await brain._execute_tool("transcode_video", {"file_pattern": "video"})
+    assert requested, "no confirmation requested for the matching file"
+    # Pre-fix: the dispatch hardcoded "av1", ignoring the documented config knob.
+    assert requested[0]["encoder_args"] == ["-c:v", "hevc"], (
+        f"preferred_video_codec ignored: {requested[0]['encoder_args']}"
+    )
+
+    # An explicit target_codec still wins over the config default.
+    requested.clear()
+    await brain._execute_tool(
+        "transcode_video", {"file_pattern": "video", "target_codec": "av1"}
+    )
+    assert requested[0]["encoder_args"] == ["-c:v", "av1"]

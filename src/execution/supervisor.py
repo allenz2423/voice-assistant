@@ -7,10 +7,13 @@ from src.execution.background import spawn
 
 class HardenedJobSupervisor:
     """Spawns jobs in Bubblewrap sandboxes with full GPU access, path bindings, and bwrap parent death-signals."""
-    def __init__(self, log_dir="~/.local/state/adam/jobs", workspace="~/workspace", downloads="~/Downloads"):
+    def __init__(self, log_dir="~/.local/state/adam/jobs", workspace="~/workspace", downloads="~/Downloads", max_log_mb: float = 50):
         self.log_dir = Path(log_dir).expanduser()
         self.workspace = Path(workspace).expanduser()
         self.downloads = Path(downloads).expanduser()
+        # execution.max_log_mb: cap retained finished-job logs so the jobs
+        # directory cannot grow without bound. 0 or below disables pruning.
+        self.max_log_bytes = int(float(max_log_mb) * 1024 * 1024) if max_log_mb and max_log_mb > 0 else 0
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.downloads.mkdir(parents=True, exist_ok=True)
@@ -45,6 +48,8 @@ class HardenedJobSupervisor:
             if key not in self.active_jobs:
                 break
             counter += 1
+        # Bound retained finished-job logs before opening a new one.
+        self._prune_finished_logs()
         out_fp = await asyncio.to_thread(open, log_file, "wb")
 
         # Canonical Arch Linux merged-/usr symlinks and isolated PID namespace
@@ -96,6 +101,36 @@ class HardenedJobSupervisor:
     def _principal(self, job_id: str) -> str:
         import re
         return re.sub(r"[^a-zA-Z0-9_-]", "_", str(job_id))
+
+    def _prune_finished_logs(self) -> None:
+        """Delete oldest finished-job logs until the directory fits max_log_bytes."""
+        if self.max_log_bytes <= 0:
+            return
+        live = {
+            str(entry.get("log_file")) for entry in self.active_jobs.values()
+            if entry.get("log_file")
+        }
+        stats = []
+        for path in self.log_dir.glob("*.log"):
+            try:
+                resolved = path.resolve()
+                if str(resolved) in live:
+                    continue
+                stat = resolved.stat()
+            except OSError:
+                continue
+            stats.append((path, stat.st_size, stat.st_mtime))
+        total = sum(size for _, size, _ in stats)
+        if total <= self.max_log_bytes:
+            return
+        for path, size, _ in sorted(stats, key=lambda item: item[2]):
+            if total <= self.max_log_bytes:
+                break
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                continue
+            total -= size
 
     def _resolve_job(self, job_id: str) -> dict | None:
         """Find a tracked job by the id passed to start_sandboxed_job."""

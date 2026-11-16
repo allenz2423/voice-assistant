@@ -5348,7 +5348,9 @@ class AdamBrain:
 
         if name == "transcode_video":
             pattern = args.get("file_pattern", "*")
-            codec = args.get("target_codec", "av1")
+            codec = args.get("target_codec") or getattr(
+                self.config.execution, "preferred_video_codec", "av1"
+            )
             return await self._handle_transcode(pattern, codec)
 
         elif name == "observe_desktop":

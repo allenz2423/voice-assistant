@@ -202,7 +202,8 @@ class AdamDaemon:
         self.supervisor = HardenedJobSupervisor(
             log_dir=self.config.execution.jobs_log_dir,
             workspace=self.config.execution.workspace_dir,
-            downloads=self.config.execution.downloads_dir
+            downloads=self.config.execution.downloads_dir,
+            max_log_mb=self.config.execution.max_log_mb
         )
 
         # 3. STT and Wake Word Engines
