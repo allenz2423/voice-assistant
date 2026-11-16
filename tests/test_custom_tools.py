@@ -291,3 +291,72 @@ async def test_detached_execution_does_not_block_or_timeout(tmp_path):
     assert "Started" in res2
     assert "timed out" not in res2
 
+
+
+def _sleep_pids(duration: str) -> list[int]:
+    """PIDs whose exact command is ``sleep <duration>`` (scan /proc, no shell-out)."""
+    pids = []
+    for entry in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            parts = entry.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if len(parts) >= 2 and parts[0].split(b"/")[-1] == b"sleep" and parts[1] == duration.encode():
+            pids.append(int(entry.parts[2]))
+    return pids
+
+
+@pytest.mark.asyncio
+async def test_step_timeout_kills_the_whole_step_process_group(tmp_path):
+    """A timed-out custom step must not orphan children that outlive its shell."""
+    import signal
+
+    def _kill_all(pids):
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    test_yaml = tmp_path / "orphan.yaml"
+    test_yaml.write_text("""
+- name: "orphan_foreground"
+  description: "Backgrounds a long sleep and waits in the foreground"
+  timeout: 1
+  commands:
+    - "sleep 317 & wait"
+
+- name: "orphan_background"
+  description: "Same leak in the background runner"
+  background: true
+  timeout: 1
+  commands:
+    - "sleep 318 & wait"
+""")
+    mgr = CustomToolManager(config_path="nonexistent.yaml", custom_dirs=[str(tmp_path)])
+
+    try:
+        result = await mgr.execute("orphan_foreground", {})
+        assert "timed out" in result
+        await asyncio.sleep(0.2)
+        leaked_fg = _sleep_pids("317")
+
+        tool = mgr.tools["orphan_background"]
+        recorded = []
+
+        class _Arbiter:
+            async def enqueue_notification(self, priority=1, message=""):
+                recorded.append(message)
+
+        await mgr._run_sequence_background(
+            tool=tool, steps=tool.get_steps(), args={},
+            success_msg=None, arbiter=_Arbiter(), tts=None,
+        )
+        assert any("timed out" in m for m in recorded)
+        await asyncio.sleep(0.2)
+        leaked_bg = _sleep_pids("318")
+
+        assert not leaked_fg, f"foreground step orphaned {leaked_fg} past its timeout"
+        assert not leaked_bg, f"background step orphaned {leaked_bg} past its timeout"
+    finally:
+        _kill_all(_sleep_pids("317") + _sleep_pids("318"))
