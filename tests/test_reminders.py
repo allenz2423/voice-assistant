@@ -50,3 +50,39 @@ def test_invalid_reminder_does_not_write(tmp_path):
     result = manager.create_reminder("", "not a date")
     assert "message" in result.lower()
     assert not manager.adam_file.exists()
+
+
+def test_cancel_reminder_rewrite_survives_interrupted_write(tmp_path, monkeypatch):
+    # cancel_reminder rewrote the whole adam.rem with Path.write_text, which
+    # truncates the target before any bytes land: a daemon killed inside that
+    # window left a 0-byte file and destroyed every other Adam reminder.
+    manager = ReminderManager(tmp_path)
+    manager.adam_file.write_text(
+        "# ADAM-ID:aaa11111\nREM Wednesday AT 09:00 MSG Keep me\n"
+        "# ADAM-ID:bbb22222\nREM Thursday AT 10:00 MSG Cancel me\n",
+        encoding="utf-8",
+    )
+
+    real_write_text = type(manager.adam_file).write_text
+
+    def interrupting_write_text(self, data, *args, **kwargs):
+        # Emulate the process being killed after truncate, before the payload.
+        real_write_text(self, "", *args, **kwargs)
+        raise OSError("Simulated crash mid-rewrite")
+
+    monkeypatch.setattr(type(manager.adam_file), "write_text", interrupting_write_text)
+    try:
+        manager.cancel_reminder("bbb22222")
+    except OSError:
+        pass
+
+    # Torn-free contract: an interrupted rewrite leaves adam.rem either fully
+    # intact or fully replaced — never truncated. Pre-fix this read back as ''.
+    content = manager.adam_file.read_text(encoding="utf-8")
+    assert "Keep me" in content, "interrupted rewrite destroyed the surviving reminder"
+    assert not list(tmp_path.glob("*.tmp")), "leftover temp file"
+
+    monkeypatch.undo()
+    assert "Cancelled" in manager.cancel_reminder("bbb22222")
+    remaining = manager.adam_file.read_text(encoding="utf-8")
+    assert "Keep me" in remaining and "Cancel me" not in remaining

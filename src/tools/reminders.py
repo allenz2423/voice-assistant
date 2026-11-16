@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import uuid
@@ -120,5 +121,19 @@ class ReminderManager:
         if not removed:
             return f"No Adam reminder found with ID {target}."
         content = "\n".join(kept).rstrip()
-        self.adam_file.write_text(content + ("\n" if content else ""), encoding="utf-8")
+        # Write atomically: adam.rem holds every Adam reminder, and Path.write_text
+        # truncates the target before any bytes land, so a restart mid-rewrite
+        # used to destroy the reminders that were not being cancelled. The temp
+        # name is also removed on failure: remind parses every file in the
+        # config directory, so a stray *.tmp would surface as a phantom reminder.
+        temp = self.adam_file.with_name(self.adam_file.name + ".tmp")
+        try:
+            temp.write_text(content + ("\n" if content else ""), encoding="utf-8")
+            os.replace(temp, self.adam_file)
+        finally:
+            if temp.exists():
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
         return f"Cancelled reminder {target}."
