@@ -2,6 +2,7 @@ import io
 import json
 import struct
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -288,3 +289,48 @@ def test_omniparser_roundtrip_hang_is_bounded():
         grounder.close()
     assert elapsed < 5, f"worker response read was unbounded: {elapsed:.1f}s"
     assert procs and all(proc.killed for proc in procs)
+
+
+def test_omniparser_wedged_worker_stdin_write_is_bounded(tmp_path):
+    # A worker that prints READY and then wedges (stuck CUDA init) never drains
+    # the stdin pipe. The image payload exceeds the 64 KiB pipe buffer, so an
+    # unbounded stdin.write parks the caller forever while it holds the shared
+    # desktop action lock.
+    stub = tmp_path / "wedged_worker.py"
+    stub.write_text("import time\nprint('READY', flush=True)\ntime.sleep(20)\n")
+    dummy_model = tmp_path / "model.pt"
+    dummy_model.write_bytes(b"weights")
+    grounder = OmniParserScreenshotGrounder(
+        enabled=True,
+        device="cpu",
+        python_path=sys.executable,
+        worker_path=str(stub),
+        model_path=str(dummy_model),
+        timeout_seconds=1.0,
+        startup_timeout_seconds=5.0,
+    )
+    outcome: list = []
+
+    def call_run():
+        try:
+            grounder._run(b"x" * 300_000)
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    worker_call = threading.Thread(target=call_run, daemon=True, name="adam-test-wedged-run")
+    started = time.perf_counter()
+    worker_call.start()
+    worker_call.join(5)
+    alive_after_join = worker_call.is_alive()
+    # Unkill the stub worker first so a pre-fix blocked writer thread can
+    # never outlive the test (its blocked write raises BrokenPipeError).
+    try:
+        if grounder._process is not None:
+            grounder._process.kill()
+    finally:
+        grounder.close()
+    assert not alive_after_join, "stdin write to a wedged worker was unbounded"
+    assert time.perf_counter() - started < 5, "worker request did not finish within bounds"
+    assert outcome and isinstance(outcome[0], RuntimeError)
+    assert "timed out" in str(outcome[0])

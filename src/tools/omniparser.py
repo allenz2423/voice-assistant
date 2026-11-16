@@ -75,8 +75,43 @@ class OmniParserScreenshotGrounder:
         reader.join(timeout=max(0.05, limit))
         if reader.is_alive():
             proc.kill()
+            reader.join(timeout=0.5)  # kill closes the pipes; the drain exits on error
             raise RuntimeError(f"OmniParser worker {stage} timed out after {limit:.1f}s.")
         return outcome[0] if outcome else b""
+
+    def _write_bounded(
+        self, proc: subprocess.Popen, payload: bytes, *, limit: float, stage: str
+    ) -> None:
+        """Bound the request write too.
+
+        The image payload exceeds the 64 KiB pipe buffer, so a wedged worker
+        (stuck CUDA init, same case the read bound guards) makes an unbounded
+        ``stdin.write`` park the caller forever while it holds the shared
+        desktop action lock. Killing the worker closes the read end, which
+        turns the blocked write into a BrokenPipeError and releases the thread."""
+        outcome: list[Exception | None] = []
+
+        def push() -> None:
+            try:
+                view = memoryview(payload)
+                offset = 0
+                while offset < len(view):
+                    step = min(1 << 16, len(view) - offset)
+                    proc.stdin.write(view[offset:offset + step])
+                    proc.stdin.flush()
+                    offset += step
+            except Exception as exc:
+                outcome.append(exc)
+
+        writer = threading.Thread(target=push, daemon=True, name="adam-omniparser-writer")
+        writer.start()
+        writer.join(timeout=max(0.05, limit))
+        if writer.is_alive():
+            proc.kill()
+            writer.join(timeout=0.5)  # kill closes the pipe; the write raises
+            raise RuntimeError(f"OmniParser worker {stage} timed out after {limit:.1f}s.")
+        if outcome:
+            raise outcome[0]
 
     def _ensure_worker(self) -> subprocess.Popen:
         if self._process is not None and self._process.poll() is None:
@@ -143,9 +178,15 @@ class OmniParserScreenshotGrounder:
                 try:
                     if proc.poll() is None:
                         if proc.stdin:
+                            # Bounded: a wedged worker that stopped draining
+                            # stdin makes even this 4-byte marker write block
+                            # forever, and close() holds self._lock, so every
+                            # later desktop action would be parked behind it.
                             try:
-                                proc.stdin.write(struct.pack(">I", 0))
-                                proc.stdin.flush()
+                                self._write_bounded(
+                                    proc, struct.pack(">I", 0),
+                                    limit=1.0, stage="shutdown write",
+                                )
                             except Exception:
                                 pass
                         proc.terminate()
@@ -164,9 +205,10 @@ class OmniParserScreenshotGrounder:
                     proc = self._ensure_worker()
                     assert proc.stdin is not None and proc.stdout is not None
                     write_started = time.perf_counter()
-                    proc.stdin.write(struct.pack(">I", len(image)))
-                    proc.stdin.write(image)
-                    proc.stdin.flush()
+                    self._write_bounded(
+                        proc, struct.pack(">I", len(image)) + image,
+                        limit=self.timeout_seconds, stage="request write",
+                    )
                     log_duration("omniparser.request_write", write_started, image_bytes=len(image))
 
                     response_started = time.perf_counter()

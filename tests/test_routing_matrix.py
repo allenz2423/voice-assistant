@@ -8,10 +8,12 @@ strands a common request (for example, a file read offered only desktop tools).
 
 from __future__ import annotations
 
+import io
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 
 from src.llm.brain import AdamBrain
 
@@ -64,7 +66,14 @@ async def _offered_tools(utterance: str) -> tuple[list[str] | None, str]:
         return "ok"
 
     brain._execute_tool = no_op_tool
-    with patch("src.llm.brain.get_open_windows_prompt_context", return_value="Focused window: Editor"):
+    # Routing must not depend on the host's live desktop. Dedicated desktop
+    # requests capture a fresh screenshot before the first model turn; a
+    # powered-off display (DPMS) makes that capture fail and the turn ends
+    # with the "wake the display" message before any tool is offered.
+    fixture_png = io.BytesIO()
+    Image.new("RGB", (4, 4), color="white").save(fixture_png, format="PNG")
+    with patch("src.llm.brain.get_open_windows_prompt_context", return_value="Focused window: Editor"), \
+         patch("src.tools.computer_control.capture_screenshot_with_origin", return_value=fixture_png.getvalue()):
         await brain.process_user_utterance(utterance)
     return model.offered, model.prompt
 
