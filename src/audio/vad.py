@@ -60,14 +60,20 @@ class _NumpySileroOnnx:
 class SileroVAD:
     """Silero VAD v5 on CPU ONNX with optional acoustic energy gating."""
     # Chunks withheld by the energy floor are replayed before an endpoint can
-    # end a capture, so the ring must cover any plausible silence window at the
-    # configured chunk size (0.6-1.25 s endpoint timers, up to 80 ms chunks).
-    _QUIET_CONTEXT_SECONDS = 1.5
+    # end a capture, so the ring must cover the *widest* silence window the
+    # capture loop can apply: the semantic endpointer's INCOMPLETE window
+    # (1.75 s, raised on dangling phrases like "close the...") and the
+    # `vad_command_silence_duration` schema cap (3.0 s). Frames older than the
+    # ring are evicted before `confirm_pending` replays them, which silently
+    # re-introduces the mid-word truncation the ring exists to prevent.
+    # tests/test_quiet_speech_capture.py pins this against both sources.
+    _QUIET_CONTEXT_SECONDS = 3.0
 
     def __init__(self, sample_rate=16000, chunk_samples=512):
         self.sample_rate = sample_rate
         self.model = _NumpySileroOnnx(sample_rate)
-        maxlen = max(8, min(64, int(self._QUIET_CONTEXT_SECONDS * sample_rate / max(1, chunk_samples))))
+        # +1 so truncation can never leave the ring shorter than the window.
+        maxlen = max(8, min(256, int(self._QUIET_CONTEXT_SECONDS * sample_rate / max(1, chunk_samples)) + 1))
         self._quiet_context = deque(maxlen=maxlen)
         self.reset()
 

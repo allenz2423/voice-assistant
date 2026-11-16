@@ -205,3 +205,100 @@ def test_energy_floor_still_tracks_loud_desktop_when_mic_is_quiet():
     """With no recent microphone speech the desktop-anchored floor still applies."""
     stream = _manager_with_recent(levels=[0.0002] * 20)
     assert stream.speech_energy_floor() == 0.008
+
+
+def test_quiet_context_ring_covers_the_widest_endpoint_silence_window():
+    """Every withheld frame inside the endpoint timer must be replayable.
+
+    The semantic endpointer widens the capture's silence window to 1.75 s for
+    dangling phrases ("close the..."), and `vad_command_silence_duration` is
+    schema-capped at 3.0 s. `record_utterance` accepts either
+    (`silence_duration = max(silence_duration, configured, new_silence)`), so
+    the quiet-context ring must retain at least that much withheld audio:
+    otherwise the quiet trailing syllables that *started* the silence timer are
+    evicted before `confirm_pending` asks the model about them, and the capture
+    ends mid-sentence — the exact bug the ring exists to prevent.
+    """
+    from src.audio.endpoint import SemanticEndpointer
+    from src.audio.vad import SileroVAD
+    from src.config import AudioConfig
+
+    config_cap = max(
+        (c.le for c in AudioConfig.model_fields["vad_command_silence_duration"].metadata
+         if getattr(c, "le", None) is not None),
+        default=0.0,
+    )
+    widest_window = max(SemanticEndpointer.DEFAULT_INCOMPLETE_SILENCE, config_cap)
+    assert widest_window > 0, "expected a configured maximum silence window"
+
+    vad = SileroVAD(sample_rate=16000, chunk_samples=512)
+    ring_seconds = vad._quiet_context.maxlen * 512 / 16000
+    assert ring_seconds >= widest_window, (
+        f"quiet-context ring holds {ring_seconds:.2f}s of withheld audio but the "
+        f"endpoint silence window can reach {widest_window:.2f}s: frames older "
+        "than the ring are dropped before confirm_pending replays them, so quiet "
+        "trailing syllables are never scored and the capture ends mid-sentence."
+    )
+
+
+def test_long_silence_window_replays_every_withheld_frame(monkeypatch):
+    """A 1.75 s endpoint window must replay the full quiet tail, not just its tail.
+
+    Silero scores a sentence's quiet trailing syllable as speech (0.87-0.99)
+    only if it reaches inference. With a 1.75 s window and a 1.47 s ring, the
+    oldest withheld frames — the quiet syllable that *started* the silence
+    timer — are evicted before `confirm_pending` asks the model anything, so
+    the endpoint only ever sees its own silence and cuts the speaker off.
+    """
+    from src.audio.vad import SileroVAD
+
+    class _RecordingModel(_ContextualModel):
+        def __init__(self):
+            super().__init__()
+            self.scored_rms: list[float] = []
+
+        def __call__(self, samples, sample_rate):
+            self.scored_rms.append(float(np.sqrt(np.mean(np.asarray(samples, dtype=np.float32) ** 2))))
+            return super().__call__(samples, sample_rate)
+
+    model = _RecordingModel()
+    vad = _vad(model)
+    # Size the ring like production does, from the same constant and chunk size.
+    vad._quiet_context = deque(
+        maxlen=max(8, min(256, int(SileroVAD._QUIET_CONTEXT_SECONDS * 16000 / 512) + 1))
+    )
+
+    loud = [_chunk(0.010) for _ in range(8)]            # above the floor: speech
+    quiet_tail = [_chunk(0.0015) for _ in range(6)]     # below floor; model: speech
+    silence = [_chunk(0.0002) for _ in range(200)]      # below floor; model: silence
+
+    stream = AudioStreamManager.__new__(AudioStreamManager)
+    stream.running = True
+    stream.sample_rate = 16000
+    stream.chunk_size = 512
+    stream.quench_until = 0.0
+    stream.is_assistant_speaking = False
+    stream.ref_monitor = _LoudSpeakerMonitor()
+    stream.audio_queue = queue.Queue()
+    stream._recent_audio_seconds = 5.0
+    stream._recent_audio_chunks = deque()
+    stream._recent_audio_samples = 0
+    stream._recent_audio_lock = threading.Lock()
+    stream._audio_tap = None
+    stream.flush = lambda: None
+    stream.vad = vad
+    _fake_clock(monkeypatch, stream, loud + quiet_tail + silence)
+
+    stream.record_utterance(
+        silence_duration=1.75,  # SemanticEndpointer's INCOMPLETE window
+        max_duration=60.0,
+        idle_threshold=0.45,
+        speaking_threshold=0.88,
+    )
+
+    scored_tail = sum(1 for rms in model.scored_rms if abs(rms - 0.0015) < 1e-9)
+    assert scored_tail == len(quiet_tail), (
+        f"the endpoint cut the capture after scoring {scored_tail}/{len(quiet_tail)} "
+        "quiet trailing frames: frames older than the quiet-context ring were dropped "
+        "before confirm_pending could ask the model about them"
+    )
