@@ -241,38 +241,71 @@ def _run_audio_cmd(argv: list[str]) -> str | None:
         return "The audio service did not respond within 5 seconds; the request may still be in progress."
 
 def volume_control(action: str, level: Optional[int] = None) -> str:
-    """Controls volume and mute status for default sink or microphone."""
+    """Controls volume and mute status for default sink or microphone.
+
+    ``wpctl set-mute``/``pactl set-source-mute`` take an explicit 0/1/toggle,
+    so mute and unmute are state-setting rather than a blind flip.
+    """
     act = (action or "up").strip().lower()
+
+    def step(sign: str) -> tuple[str, str]:
+        """Step strings differ per backend: wpctl takes ``20%+``, pactl ``+20%``."""
+        try:
+            amount = int(level) if level is not None else 5
+        except (TypeError, ValueError):
+            amount = 5
+        amount = max(1, min(amount, 100))
+        return f"{amount}%{sign}", f"{sign}{amount}%"
+
+    def percent() -> Optional[str]:
+        try:
+            amount = int(level)
+        except (TypeError, ValueError):
+            return None
+        return f"{max(0, min(amount, 100))}%"
 
     if shutil.which("wpctl"):
         if act == "up":
-            step = f"{level or 5}%+"
-            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step])
+            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step("+")[0]])
             return err or "Volume increased."
         elif act == "down":
-            step = f"{level or 5}%-"
-            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step])
+            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", step("-")[0]])
             return err or "Volume decreased."
-        elif act == "set" and level is not None:
-            clamped = max(0, min(level, 100)) / 100.0
-            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{clamped:.2f}"])
-            return err or f"Volume set to {level} percent."
-        elif act in ["mute", "unmute", "toggle-mute"]:
-            err = _run_audio_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-            return err or "Audio mute toggled."
-        elif act in ["mute-mic", "unmute-mic", "toggle-mic"]:
-            err = _run_audio_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
-            return err or "Microphone mute toggled."
+        elif act == "set":
+            value = percent()
+            if value is None:
+                return "Set needs a level from 0 to 100 percent."
+            err = _run_audio_cmd(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", str(int(value[:-1]) / 100.0)])
+            return err or f"Volume set to {value[:-1]} percent."
+        elif act in ("mute", "unmute", "toggle-mute"):
+            state = {"mute": "1", "unmute": "0", "toggle-mute": "toggle"}[act]
+            err = _run_audio_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", state])
+            return err or {"mute": "Audio muted.", "unmute": "Audio unmuted.", "toggle-mute": "Audio mute toggled."}[act]
+        elif act in ("mute-mic", "unmute-mic", "toggle-mic"):
+            state = {"mute-mic": "1", "unmute-mic": "0", "toggle-mic": "toggle"}[act]
+            err = _run_audio_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", state])
+            return err or {"mute-mic": "Microphone muted.", "unmute-mic": "Microphone unmuted.", "toggle-mic": "Microphone mute toggled."}[act]
 
     elif shutil.which("pactl"):
         if act == "up":
-            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+5%"])
+            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", step("+")[1]])
             return err or "Volume increased."
         elif act == "down":
-            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"])
+            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", step("-")[1]])
             return err or "Volume decreased."
-        elif act in ["mute", "unmute", "toggle-mute"]:
-            err = _run_audio_cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
-            return err or "Audio mute toggled."
+        elif act == "set":
+            value = percent()
+            if value is None:
+                return "Set needs a level from 0 to 100 percent."
+            err = _run_audio_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", value])
+            return err or f"Volume set to {value[:-1]} percent."
+        elif act in ("mute", "unmute", "toggle-mute"):
+            state = {"mute": "1", "unmute": "0", "toggle-mute": "toggle"}[act]
+            err = _run_audio_cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", state])
+            return err or {"mute": "Audio muted.", "unmute": "Audio unmuted.", "toggle-mute": "Audio mute toggled."}[act]
+        elif act in ("mute-mic", "unmute-mic", "toggle-mic"):
+            state = {"mute-mic": "1", "unmute-mic": "0", "toggle-mic": "toggle"}[act]
+            err = _run_audio_cmd(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", state])
+            return err or {"mute-mic": "Microphone muted.", "unmute-mic": "Microphone unmuted.", "toggle-mic": "Microphone mute toggled."}[act]
 
     return "Audio volume control is not available on this system."

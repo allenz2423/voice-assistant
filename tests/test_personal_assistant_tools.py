@@ -181,6 +181,58 @@ def test_audio_and_kill_tools_bound_hung_helpers():
         assert all(kwargs.get("timeout") for _, kwargs in calls), "a pactl call had no timeout"
 
 
+def _volume_env(monkeypatch, manager: str):
+    """Patch volume_control onto one backend, recording argv and returning them."""
+    from src.tools import system_telemetry
+
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+
+        class _R:
+            returncode = 0
+        return _R()
+
+    def fake_which(name):
+        return f"/usr/bin/{name}" if name == manager else None
+
+    monkeypatch.setattr(system_telemetry.shutil, "which", fake_which)
+    monkeypatch.setattr(system_telemetry.subprocess, "run", fake_run)
+    return system_telemetry, calls
+
+
+def test_volume_control_pactl_honours_schema_actions(monkeypatch):
+    # The schema advertises level steps, 'set', and mic mute on every system,
+    # but the pactl fallback ignored level (+5% only), omitted 'set' and the
+    # mic actions, and answered "Audio volume control is not available" even
+    # though pactl was installed and working.
+    st, calls = _volume_env(monkeypatch, "pactl")
+
+    res = st.volume_control("up", 20)
+    assert "not available" not in res and calls[-1][-1] == "+20%"
+    res = st.volume_control("down", 20)
+    assert "not available" not in res and calls[-1][-1] == "-20%"
+    res = st.volume_control("set", 30)
+    assert "not available" not in res and calls[-1] == ["pactl", "set-sink-volume", "@DEFAULT_SINK@", "30%"]
+    res = st.volume_control("mute-mic")
+    assert "not available" not in res and calls[-1] == ["pactl", "set-source-mute", "@DEFAULT_SOURCE@", "1"]
+
+
+def test_volume_control_mute_is_deterministic(monkeypatch):
+    # 'mute' and 'unmute' were dispatched as 'toggle', so muting an
+    # already-muted sink unmuted it and unmuting an unmuted one muted it.
+    st, calls = _volume_env(monkeypatch, "wpctl")
+    st.volume_control("mute")
+    assert calls[-1] == ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"]
+    st.volume_control("unmute")
+    assert calls[-1] == ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"]
+    st.volume_control("toggle-mute")
+    assert calls[-1] == ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]
+    st.volume_control("mute-mic")
+    assert calls[-1] == ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"]
+
+
 def test_kill_process_reports_failed_signals(monkeypatch):
     # kill(1)/pkill(1) exit non-zero when nothing was signalled (missing PID,
     # no name match, EPERM). The old check=False + ignored returncode returned
