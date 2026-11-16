@@ -1112,6 +1112,40 @@ async def test_kokoro_synthesis_does_not_fall_through_to_piper(monkeypatch):
     assert len(subprocess_calls) == 0
 
 
+
+# ==============================================================================
+# 10. TOOL ARGUMENT COERCION (LLM-SUPPLIED LIMITS)
+# ==============================================================================
+
+@pytest.mark.asyncio
+async def test_manage_memory_limit_cannot_invert_results(tmp_path):
+    """A negative or non-numeric limit must clamp, never invert the slice or raise."""
+    import json
+    from src.memory.embedder import MemoryEmbedder
+    from src.memory.manager import MemoryManager
+
+    mem = MemoryManager(
+        storage_path=tmp_path / "mem.json", embedder=MemoryEmbedder(disabled=True)
+    )
+    for i in range(8):
+        mem.save(f"grocery note number {i}")
+    brain = AdamBrain(load_config(), None, None, None, None, memory_mgr=mem)
+
+    # Pre-fix: limit=-5 reaches items[:limit] and returns 8-5=3 memories.
+    listed = json.loads(
+        await brain._execute_tool("manage_memory", {"action": "list", "limit": -5})
+    )
+    assert listed["ok"] is True
+    assert listed["count"] <= 1, (
+        f"negative limit inverted the slice: returned {listed['count']} of 8"
+    )
+
+    # Pre-fix: garbage limit raised ValueError out of the tool call.
+    listed = json.loads(
+        await brain._execute_tool("manage_memory", {"action": "list", "limit": "several"})
+    )
+    assert listed["ok"] is True and listed["count"] == 8
+
     # Pre-fix: the search branch shares the inversion at manager.py:639.
     searched = json.loads(
         await brain._execute_tool(
