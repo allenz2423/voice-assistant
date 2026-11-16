@@ -60,9 +60,12 @@ def manage_service(action: str, service_name: str) -> str:
             return f"User service '{svc}' is currently {st}."
         elif act in ["restart", "start", "stop"]:
             try:
-                subprocess.run(["systemctl", "--user", act, svc], check=False, timeout=30)
+                proc = subprocess.run(["systemctl", "--user", act, svc], capture_output=True, text=True, check=False, timeout=30)
             except subprocess.TimeoutExpired:
                 return f"'{act}' on user service '{svc}' is still running after 30s; the request was left in place."
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip().splitlines()
+                return f"Could not {act} user service '{svc}': {detail[-1] if detail else f'systemctl exited {proc.returncode}'}"
             return f"Executed '{act}' on user service '{svc}'."
 
     # Try system service
