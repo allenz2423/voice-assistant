@@ -843,6 +843,103 @@ def test_i3_close_application_never_sends_window_class_kill(target, monkeypatch)
 
 
 @pytest.mark.parametrize("target", ["it", "this window", "the active window", "app"])
+def test_i3_focus_window_pronoun_never_wildcard_focuses(target, monkeypatch):
+    # i3 applies a multi-match criteria to EVERY matching container:
+    # focus_window("it") sent [class="(?i).*it.*"] focus, cycling focus
+    # through every window whose class contains "it" (kitty, ...) and
+    # claiming "Focused window matching 'it' in i3." A pronoun names the
+    # active window, not a class pattern.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.I3Backend().focus_window(target)
+
+    criteria = [
+        command for command in calls
+        if command[:1] == ["i3-msg"] and len(command) > 1
+        and ("[class=" in command[1] or "[title=" in command[1])
+    ]
+    assert not criteria, f"i3 focus({target!r}) broadcast wildcard criteria: {criteria}"
+    assert ["i3-msg", "focus"] in calls, calls
+    assert "Focused the active window" in result, result
+
+
+def test_i3_focus_window_named_target_still_uses_class_criteria(monkeypatch):
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.I3Backend().focus_window("firefox")
+
+    assert any(
+        command[:1] == ["i3-msg"] and "[class=" in command[1] and "firefox" in command[1]
+        for command in calls
+    ), calls
+    assert result == "Focused window matching 'firefox' in i3."
+
+
+@pytest.mark.parametrize("target", ["it", "this window", "the active window", "app", ""])
+def test_sway_focus_window_pronoun_never_wildcard_focuses(target, monkeypatch):
+    # The sway tree path is pronoun-guarded, but the fallbacks interpolated
+    # the raw target into [app_id="(?i).*….*"]/ [class="(?i).*….*"] focus:
+    # every matching window got focused (empty target = every window on the
+    # session) while the reply claimed "Focused window matching 'it' in Sway."
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.SwayBackend().focus_window(target)
+
+    criteria = [
+        command for command in calls
+        if command[:1] == ["swaymsg"] and len(command) > 1
+        and ("[app_id=" in command[1] or "[class=" in command[1])
+    ]
+    assert not criteria, f"sway focus({target!r}) broadcast wildcard criteria: {criteria}"
+    assert ["swaymsg", "focus"] in calls, calls
+    assert "Focused the active window" in result, result
+
+
+def test_sway_focus_window_named_target_still_uses_criteria(monkeypatch):
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.SwayBackend().focus_window("firefox")
+
+    assert any(
+        command[:1] == ["swaymsg"] and "[app_id=" in command[1] and "firefox" in command[1]
+        for command in calls
+    ), calls
+    assert result == "Focused window matching 'firefox' in Sway."
+
+
+@pytest.mark.parametrize("target", ["it", "this window", "the active window", "app"])
 def test_i3_workspace_move_pronoun_moves_active_window_not_every_match(target, monkeypatch):
     # The schema says the move target may be a title/class, and an omitted
     # target moves the *active* window. A pronoun ("it", "this window") is not

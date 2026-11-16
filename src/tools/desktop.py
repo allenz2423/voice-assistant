@@ -1186,6 +1186,16 @@ class SwayBackend(BaseDesktopBackend):
         except Exception:
             pass
 
+        # Pronoun/empty targets name no class: a (?i).*….* app_id/class
+        # criteria applies to every matching container (empty = every window
+        # on the session), focusing them all. These targets mean the active
+        # window, which needs no criteria at all.
+        if not t or t.casefold() in _UNNAMED_CLOSE_TARGETS:
+            res = subprocess.run(["swaymsg", "focus"], capture_output=True, text=True)
+            if res.returncode == 0 and "false" not in res.stdout.lower():
+                return "Focused the active window in Sway."
+            return "Could not find the active window to focus in Sway."
+
         res = subprocess.run(["swaymsg", f"[app_id=\"(?i).*{t}.*\"] focus"], capture_output=True, text=True)
         if res.returncode == 0 and "false" not in res.stdout.lower():
             return f"Focused window matching '{t}' in Sway."
@@ -1353,6 +1363,15 @@ class I3Backend(BaseDesktopBackend):
 
     def focus_window(self, target: str) -> str:
         t = (target or "").strip()
+        # A pronoun/empty target names no class: i3 applies a multi-match
+        # criteria to every matching container, so [class="(?i).*it.*"] focus
+        # (or (?i).*.* for empty) cycles focus across every window on the
+        # session. These targets mean the active window.
+        if not t or t.casefold() in _UNNAMED_CLOSE_TARGETS:
+            res = subprocess.run(["i3-msg", "focus"], capture_output=True, text=True)
+            if res.returncode == 0:
+                return "Focused the active window in i3."
+            return "Could not find the active window to focus in i3."
         res = subprocess.run(["i3-msg", f"[class=\"(?i).*{t}.*\"] focus"], capture_output=True, text=True)
         if res.returncode == 0:
             return f"Focused window matching '{t}' in i3."
