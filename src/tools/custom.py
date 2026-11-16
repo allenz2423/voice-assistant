@@ -4,6 +4,7 @@ import shlex
 import inspect
 import asyncio
 import importlib.util
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional, Union, get_origin, get_args
@@ -551,7 +552,8 @@ class CustomToolManager:
                     cmd_str,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
-                    env=os.environ
+                    env=os.environ,
+                    start_new_session=True  # own process group, so a timeout can kill the whole step
                 )
 
                 if step.timeout == -1 or step.timeout is None:
@@ -574,7 +576,13 @@ class CustomToolManager:
 
             except asyncio.TimeoutError:
                 try:
-                    proc.kill()
+                    # killpg, not proc.kill(): a plain shell kill orphans any
+                    # child the step backgrounded (e.g. "long_task & wait").
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.5)
                 except Exception:
                     pass
                 err_msg = f"Step {idx} timed out after {step.timeout}s."
@@ -644,7 +652,8 @@ class CustomToolManager:
                     cmd_str,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
-                    env=os.environ
+                    env=os.environ,
+                    start_new_session=True  # own process group, so a timeout can kill the whole step
                 )
 
                 if step.timeout == -1 or step.timeout is None:
@@ -666,7 +675,11 @@ class CustomToolManager:
                         break
             except asyncio.TimeoutError:
                 try:
-                    proc.kill()
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=1.5)
                 except Exception:
                     pass
                 if not step.continue_on_error:
