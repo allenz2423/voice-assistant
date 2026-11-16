@@ -24,6 +24,41 @@ class EnergyVAD:
         return float(np.sqrt(np.mean(np.asarray(chunk) ** 2))) > 0.02, 0.9
 
 
+def test_meeting_session_json_rewrite_survives_interrupted_write(tmp_path, monkeypatch):
+    # _write_metadata rewrote session.json in place with Path.write_text,
+    # which truncates the target before any bytes land. A daemon exiting
+    # during the 10 s shutdown join killed that write mid-flight and left a
+    # 0-byte session.json, so the finalized manifest (start time, duration,
+    # stop reason, file names) was lost. The rewrite must be torn-free.
+    meeting = MeetingSession(
+        root=tmp_path,
+        sample_rate=16000,
+        silence_duration=0.2,
+        process_segment=lambda *args: None,
+        vad_factory=EnergyVAD,
+    )
+    directory = meeting.start()
+    original = (directory / "session.json").read_text()
+    assert json.loads(original)["started_at"]
+
+    real_write_text = type((directory / "session.json")).write_text
+
+    def interrupting_write_text(self, data, *args, **kwargs):
+        # Emulate the process dying after truncate, before the payload lands.
+        real_write_text(self, "", *args, **kwargs)
+        raise OSError("Simulated crash mid-rewrite")
+
+    monkeypatch.setattr(type(directory / "session.json"), "write_text", interrupting_write_text)
+    try:
+        meeting._write_metadata({"started_at": original and "corrupt-payload"})
+    except OSError:
+        pass
+
+    content = (directory / "session.json").read_text()
+    assert content == original, "interrupted rewrite destroyed the session manifest"
+    assert not list(directory.glob("*.tmp")), "leftover temp file"
+
+
 def test_meeting_session_records_audio_and_writes_labeled_turns(tmp_path):
     processed = []
     meeting = MeetingSession(

@@ -440,8 +440,21 @@ class MeetingSession:
         if self.session_dir is None:
             return
         path = self._metadata_path()
-        path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        os.chmod(path, 0o600)
+        # Torn-free rewrite (same pattern as memory._persist and
+        # _write_private_atomic): Path.write_text truncates the target before
+        # any bytes land, and a daemon exiting during the bounded shutdown
+        # join used to kill this write mid-flight, losing the whole manifest.
+        temp = path.with_name(path.name + ".tmp")
+        try:
+            temp.write_text(json.dumps(metadata, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            os.chmod(temp, 0o600)
+            os.replace(temp, path)
+        finally:
+            if temp.exists():
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
 
     def _read_metadata(self) -> dict:
         try:
