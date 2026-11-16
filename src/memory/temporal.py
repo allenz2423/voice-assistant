@@ -36,6 +36,9 @@ _TIME_RANGE = re.compile(
     r"(?P<end>\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)?)\b",
     re.I,
 )
+_WORK_EVENT = re.compile(
+    r"\b(?:work(?:ed|ing)?|shift|clock(?:ed)?\s+(?:in|out))\b", re.I
+)
 _TIME = re.compile(r"^(?P<hour>\d{1,2})(?:[:.](?P<minute>\d{2}))?\s*(?P<period>a\.?m\.?|p\.?m\.?)?$", re.I)
 
 
@@ -240,7 +243,7 @@ def parse_event_time(
         timezone_name if _zone_info(timezone_name) is not None
         else getattr(tzinfo, "key", None) or anchor.tzname() or anchor.strftime("%z")
     )
-    event_type = "work" if re.search(r"\b(?:work(?:ed|ing)?|shift|clocked\s+(?:in|out))\b", clean_text, re.I) else "event"
+    event_type = "work" if _WORK_EVENT.search(clean_text) else "event"
     clock_range = _time_range(clean_text)
     start_at = end_at = None
     expression = date_expression
@@ -277,6 +280,11 @@ def parse_temporal_query_range(query: str, reference_at: datetime | None = None)
 
 
 def event_type_for_query(query: str) -> str | None:
-    if re.search(r"\b(?:work|worked|working|shift|clock(?:ed)?\s+(?:in|out)|hours)\b", str(query or ""), re.I):
+    # Same vocabulary as the record-side classifier in parse_event_time: a
+    # token here only helps when at least one record can carry the tag, because
+    # retrieve_context applies event_type="work" as a HARD filter for dated
+    # queries. (The old list also matched a bare "hours", which silently
+    # dropped every non-work record from "how many hours did I sleep".)
+    if _WORK_EVENT.search(str(query or "")):
         return "work"
     return None

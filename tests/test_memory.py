@@ -848,3 +848,44 @@ def test_memory_load_survives_one_malformed_record_and_keeps_tail(tmp_path):
     reloaded = json.loads(store.read_text(encoding="utf-8"))
     persisted_ids = {m["id"] for m in reloaded["memories"]}
     assert "good2" in persisted_ids, f"save() erased the tail: {sorted(persisted_ids)}"
+
+
+def test_work_query_and_work_record_classifiers_share_one_vocabulary():
+    # A dated work query adds `event_type="work"` to the retrieval filter, so a
+    # query token that tags NO record as "work" makes the filter drop every
+    # candidate. The query classifier must agree with the record classifier.
+    from src.memory.temporal import event_type_for_query, parse_event_time
+
+    anchor = datetime(2026, 11, 13, 9, 0)
+    for phrase in [
+        "I clocked in at 9 and out at 5 yesterday",
+        "I clock in at 8 yesterday and left before noon",
+        "worked a late shift yesterday",
+        "clocked out yesterday",
+        "I worked four hours yesterday",
+        "the garage project took four hours yesterday",
+        "I slept eight hours yesterday",
+    ]:
+        event = parse_event_time(phrase, anchor, timezone_name="UTC")
+        assert event is not None, phrase
+        tagged_work = event.event_type == "work"
+        query_is_work = event_type_for_query(phrase) == "work"
+        assert tagged_work == query_is_work, (
+            f"{phrase!r}: record tagged {event.event_type!r} but the query "
+            f"classifier answered work={query_is_work}"
+        )
+
+
+def test_dated_work_query_finds_a_present_tense_clock_in_record(tmp_path):
+    # "when did I clock in yesterday" restricts retrieval to event_type="work",
+    # but the record "I clock in at 8 yesterday" was tagged "event" (the record
+    # classifier only matched past-tense "clocked in"), so the memory existed
+    # and the dated query still returned nothing.
+    store = tmp_path / "memories.json"
+    mgr = MemoryManager(storage_path=store, embedder=MemoryEmbedder(disabled=True))
+    record = mgr.save("I clock in at 8 yesterday")
+    assert record.event_type == "work", f"record was not tagged work: {record.event_type!r}"
+
+    context = mgr.retrieve_context("when did I clock in yesterday")
+    assert context is not None, "the dated work query silently dropped the record"
+    assert "clock in at 8" in context
