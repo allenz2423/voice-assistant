@@ -842,6 +842,55 @@ def test_i3_close_application_never_sends_window_class_kill(target, monkeypatch)
     assert "Closed window matching" not in result and "Closed processes matching" not in result, result
 
 
+@pytest.mark.parametrize("slot", ["one", "two"])
+@pytest.mark.parametrize("target", ["it", "this window", "the active window", "app"])
+def test_i3_swap_windows_pronoun_never_broadens_criteria(slot, target, monkeypatch):
+    # i3 applies a multi-match criteria to EVERY matching container on both
+    # sides: swap_windows("it", "firefox") sent
+    # [class="(?i).*it.*"] swap container with class "(?i).*firefox.*",
+    # dragging every kitty-like window into the swap. A pronoun names the
+    # active window, not a class pattern -- refuse instead of guessing.
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    args = [target, "firefox"] if slot == "one" else ["firefox", target]
+    result = desktop.I3Backend().swap_windows(*args)
+
+    criteria = [
+        command for command in calls
+        if command[:1] == ["i3-msg"] and len(command) > 1 and ("[class=" in command[1] or "[title=" in command[1])
+    ]
+    assert not criteria, f"i3 swap{slot}({target!r}) broadened the criteria across all matching windows: {criteria}"
+    assert "Swapped" not in result, result
+
+
+def test_i3_swap_windows_named_targets_still_swap(monkeypatch):
+    import src.tools.desktop as desktop
+
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(desktop.subprocess, "run", fake_run)
+
+    result = desktop.I3Backend().swap_windows("firefox", "kitty")
+
+    assert any(
+        command[:1] == ["i3-msg"] and "firefox" in command[1] and "kitty" in command[1]
+        for command in calls
+    ), calls
+    assert result == "Swapped 'firefox' and 'kitty' in i3."
+
+
 @pytest.mark.parametrize("target", ["it", "this window", "the active window", "app", ""])
 def test_kde_generic_gnome_focus_pronoun_never_searches_every_window(target, monkeypatch):
     # KDE/Generic fall through to `kdotool/xdotool search --name <t>

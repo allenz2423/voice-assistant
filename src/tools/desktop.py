@@ -1450,6 +1450,16 @@ class I3Backend(BaseDesktopBackend):
         second = (window_two or "").strip()
         if not first or not second:
             return "Please specify both windows to swap in i3."
+        # A pronoun target names the active window, not a class: a
+        # (?i).*….* criteria swaps EVERY matching container on that side.
+        # There is no unambiguous id for "the other one" in a swap, so
+        # refuse rather than broaden.
+        for label, value in (("first", first), ("second", second)):
+            if value.casefold() in _UNNAMED_CLOSE_TARGETS:
+                return (
+                    f"I can't swap windows: the {label} window was given as a pronoun, "
+                    "and I won't act on every window matching it. Name one specific window (or app) in both slots."
+                )
         res = subprocess.run(["i3-msg", f"[class=\"(?i).*{first}.*\"] swap container with class \"(?i).*{second}.*\""], capture_output=True, text=True)
         if res.returncode == 0:
             return f"Swapped '{first}' and '{second}' in i3."
