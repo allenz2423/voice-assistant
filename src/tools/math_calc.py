@@ -72,36 +72,36 @@ def calculate_math(expression: str) -> str:
 
     # 1. Handle common unit conversion patterns
     # e.g., "50 miles to km", "100 c to f", "4.5 gb to mb"
-    m_temp = re.match(r"^([0-9.]+)\s*(c|celsius)\s+(to|in)\s+(f|fahrenheit)$", expr, re.IGNORECASE)
+    m_temp = re.match(r"^(\d+(?:\.\d+)?|\.\d+)\s*(c|celsius)\s+(to|in)\s+(f|fahrenheit)$", expr, re.IGNORECASE)
     if m_temp:
         val = float(m_temp.group(1))
         res = (val * 9 / 5) + 32
         return f"{val} degrees Celsius is equal to {res:.1f} degrees Fahrenheit."
 
-    m_temp_rev = re.match(r"^([0-9.]+)\s*(f|fahrenheit)\s+(to|in)\s+(c|celsius)$", expr, re.IGNORECASE)
+    m_temp_rev = re.match(r"^(\d+(?:\.\d+)?|\.\d+)\s*(f|fahrenheit)\s+(to|in)\s+(c|celsius)$", expr, re.IGNORECASE)
     if m_temp_rev:
         val = float(m_temp_rev.group(1))
         res = (val - 32) * 5 / 9
         return f"{val} degrees Fahrenheit is equal to {res:.1f} degrees Celsius."
 
-    m_dist = re.match(r"^([0-9.]+)\s*(miles?|mi)\s+(to|in)\s+(km|kilometers?)$", expr, re.IGNORECASE)
+    m_dist = re.match(r"^(\d+(?:\.\d+)?|\.\d+)\s*(miles?|mi)\s+(to|in)\s+(km|kilometers?)$", expr, re.IGNORECASE)
     if m_dist:
         val = float(m_dist.group(1))
         return f"{val} miles is equal to {val * 1.60934:.2f} kilometers."
 
-    m_dist_rev = re.match(r"^([0-9.]+)\s*(km|kilometers?)\s+(to|in)\s+(miles?|mi)$", expr, re.IGNORECASE)
+    m_dist_rev = re.match(r"^(\d+(?:\.\d+)?|\.\d+)\s*(km|kilometers?)\s+(to|in)\s+(miles?|mi)$", expr, re.IGNORECASE)
     if m_dist_rev:
         val = float(m_dist_rev.group(1))
         return f"{val} kilometers is equal to {val / 1.60934:.2f} miles."
 
-    m_bytes = re.match(r"^([0-9.]+)\s*(gb|gigabytes?)\s+(to|in)\s+(mb|megabytes?)$", expr, re.IGNORECASE)
+    m_bytes = re.match(r"^(\d+(?:\.\d+)?|\.\d+)\s*(gb|gigabytes?)\s+(to|in)\s+(mb|megabytes?)$", expr, re.IGNORECASE)
     if m_bytes:
         val = float(m_bytes.group(1))
         return f"{val} gigabytes is equal to {val * 1024:.0f} megabytes."
 
     # e.g., "15% of 250", "15 percent of 250" — the tool schema advertises this
     # phrasing, but the AST path rejects it (bare '%' is modulo, 'of' is no operand).
-    m_percent = re.match(r"^([0-9.]+)\s*(?:%|percent)\s+of\s+([0-9.]+)$", expr, re.IGNORECASE)
+    m_percent = re.match(r"^(\d+(?:\.\d+)?|\.\d+)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?|\.\d+)$", expr, re.IGNORECASE)
     if m_percent:
         val = float(m_percent.group(1))
         total = float(m_percent.group(2))

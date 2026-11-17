@@ -407,6 +407,29 @@ def test_calculate_math():
     assert "15" in calculate_math("10% of 150")
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "2.5.4 miles to km",
+        "1..2 c to f",
+        "99.9.9 f to c",
+        "7.7.7 km to miles",
+        "3.3.3 gb to mb",
+        "2.5.4 % of 300",
+    ],
+    ids=["miles", "c2f", "f2c", "km2mi", "gb2mb", "percent"],
+)
+def test_calculate_math_unit_branches_never_raise_on_multi_dot_numbers(expression):
+    # The unit-conversion regexes accept multiple dots ([0-9.]+), then call
+    # float() OUTSIDE any try block: "2.5.4 miles to km" escapes calculate_math
+    # as ValueError instead of returning the tool's usual error string.
+    from src.tools.math_calc import calculate_math
+
+    result = calculate_math(expression)
+    assert isinstance(result, str)
+    assert "Could not evaluate" in result or "equal" not in result
+
+
 def test_calculate_math_handles_percent_of_phrasing():
     # The tool schema advertises '15% of 250' as a valid expression; the AST
     # path used to reject it outright (bare '%' is modulo, 'of' has no operand).
