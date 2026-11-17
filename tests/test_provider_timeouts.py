@@ -136,6 +136,75 @@ def test_anthropic_and_gemini_requests_apply_configured_timeouts(monkeypatch, pr
     assert [session.timeout.total for session in sessions] == [17, 73]
 
 @pytest.mark.asyncio
+async def test_gemini_api_key_never_reaches_the_url_or_the_log(monkeypatch, capsys):
+    # The Gemini REST API accepts x-goog-api-key. Putting the key in the URL
+    # query leaks it: aiohttp's ContentTypeError/ClientResponseError messages
+    # embed the full request URL, and the request handler logs the exception.
+    import aiohttp
+    from multidict import CIMultiDict, CIMultiDictProxy
+    from yarl import URL
+    from src.llm.provider import UniversalLLMClient
+
+    sent = []
+
+    class Response:
+        status = 200
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def json(self):
+            # A gateway answering text/html instead of JSON is exactly what
+            # raises ContentTypeError in production, and its message carries
+            # the request URL.
+            info = aiohttp.RequestInfo(
+                URL(sent[-1]["url"]), "POST", CIMultiDictProxy(CIMultiDict())
+            )
+            raise aiohttp.ContentTypeError(info, CIMultiDictProxy(CIMultiDict()))
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def post(self, url, **kwargs):
+            sent.append({"url": url, **kwargs})
+            return Response()
+
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    client = UniversalLLMClient(SimpleNamespace(
+        llm=LLMConfig(provider="gemini", api_key="SECRET-GEMINI-KEY")
+    ))
+
+    result = await client.chat([{"role": "user", "content": "what is on my screen"}], tools=[])
+
+    output = capsys.readouterr()
+    assert sent, "no request was attempted"
+    assert "SECRET-GEMINI-KEY" not in sent[0]["url"], "API key travels in the request URL"
+    assert (sent[0]["headers"] or {}).get("x-goog-api-key") == "SECRET-GEMINI-KEY", (
+        "the key must still authenticate, via the documented header"
+    )
+    logged = output.out + output.err
+    assert "SECRET-GEMINI-KEY" not in logged, "the API key was written to the log"
+    # The failure path must not print exception text at all: aiohttp messages
+    # embed the request URL, so any secret the provider echoes back would leak
+    # with it. The URL path appears in the log only via str(e).
+    assert "generateContent" not in logged, (
+        f"exception text (URL-bearing) reached the log: {logged!r}"
+    )
+    assert isinstance(result, dict) and result.get("role") == "assistant"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['json', 'shape', 'choices', 'message', '429', 'provider429', 'timeout', 'payload'])
 async def test_provider_failure_recovers_with_three_retries_and_preserves_progress(monkeypatch, failure):
     import aiohttp

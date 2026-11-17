@@ -744,7 +744,11 @@ class UniversalLLMClient:
             return self._emergency_rule_fallback("")
 
         model = self.cloud_model or "gemini-2.5-flash"
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        # Auth via header, not the ?key= query parameter: aiohttp error messages
+        # (ContentTypeError/ClientResponseError) embed the request URL, and the
+        # handler below logs the exception, so a key in the URL lands in the log.
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
         contents = []
         for m in messages:
             role = "model" if m.get("role") == "assistant" else "user"
@@ -760,7 +764,7 @@ class UniversalLLMClient:
             has_image = any(bool(message.get("images")) for message in messages)
             timeout_seconds = _request_timeout_seconds(self.llm_config, has_image=has_image)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as session:
-                async with session.post(url, json=payload) as resp:
+                async with session.post(url, headers=headers, json=payload) as resp:
                     if resp.status != 200:
                         err = await resp.text()
                         print(f"[LLM] Gemini API error ({resp.status}): {err}")
@@ -779,7 +783,9 @@ class UniversalLLMClient:
                         "tool_calls": extracted
                     }
         except Exception as e:
-            print(f"[LLM] Gemini request failed: {e}")
+            # Exception text can embed the request URL or payload (aiohttp
+            # errors quote both); log only the type, as the OpenAI path does.
+            print(f"[LLM] Gemini request failed ({type(e).__name__}).")
             fallback = self._emergency_rule_fallback("")
             if isinstance(e, (aiohttp.ClientError, asyncio.TimeoutError, OSError)):
                 fallback["_retry_status"] = "transport error"
