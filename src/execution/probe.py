@@ -2,6 +2,11 @@ import asyncio
 import os
 import shutil
 
+# A GPU driver hang during NVENC init can wedge the 1-frame test encode forever;
+# every other subprocess in this repo is capped because an unbounded wait on the
+# event loop starves the audio pipeline (same reason as dev_sys's timeout).
+NVENC_PROBE_TIMEOUT_SECONDS = 10.0
+
 class HardwareEncoderProbe:
     """Probes GPU NVENC capabilities and driver compatibility, falling back to CPU SVT-AV1."""
     def __init__(self):
@@ -17,15 +22,25 @@ class HardwareEncoderProbe:
             "-f", "lavfi", "-i", "testsrc=d=0.04:s=128x128",
             "-c:v", "hevc_nvenc", "-f", "null", "-"
         ]
+        proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL
             )
-            returncode = await proc.wait()
+            returncode = await asyncio.wait_for(
+                proc.wait(), timeout=NVENC_PROBE_TIMEOUT_SECONDS
+            )
             self._cached_nvenc_works = (returncode == 0)
         except Exception:
+            # Wedged helper: kill it so it stops holding the GPU, and treat the
+            # probe as failed rather than hanging the transcode turn forever.
+            if proc is not None:
+                try:
+                    proc.kill()
+                except (ProcessLookupError, PermissionError):
+                    pass
             self._cached_nvenc_works = False
 
         return self._cached_nvenc_works
