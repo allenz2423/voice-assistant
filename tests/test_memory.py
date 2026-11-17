@@ -890,6 +890,7 @@ def test_dated_work_query_finds_a_present_tense_clock_in_record(tmp_path):
     assert context is not None, "the dated work query silently dropped the record"
     assert "clock in at 8" in context
 
+
 class _EncodedPiece:
     def __init__(self, ids):
         self.ids = ids
