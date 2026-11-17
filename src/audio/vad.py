@@ -62,10 +62,11 @@ class SileroVAD:
     # Chunks withheld by the energy floor are replayed before an endpoint can
     # end a capture, so the ring must cover the *widest* silence window the
     # capture loop can apply: the semantic endpointer's INCOMPLETE window
-    # (1.75 s, raised on dangling phrases like "close the...") and the
-    # `vad_command_silence_duration` schema cap (3.0 s). Frames older than the
-    # ring are evicted before `confirm_pending` replays them, which silently
-    # re-introduces the mid-word truncation the ring exists to prevent.
+    # (1.75 s, raised on dangling phrases like "close the...") and the schema
+    # cap (3.0 s) shared by `vad_silence_duration` and
+    # `vad_command_silence_duration`. Frames older than the ring are evicted
+    # before `confirm_pending` replays them, which silently re-introduces the
+    # mid-word truncation the ring exists to prevent.
     # tests/test_quiet_speech_capture.py pins this against both sources.
     _QUIET_CONTEXT_SECONDS = 3.0
 

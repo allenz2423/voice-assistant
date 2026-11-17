@@ -13,7 +13,11 @@ class AudioConfig(BaseModel):
     vad_threshold_idle: float = 0.25
     vad_threshold_speaking: float = 0.85
     wake_energy_floor: float = Field(default=0.0005, ge=0.0, le=0.1)
-    vad_silence_duration: float = 1.25
+    # Both silence windows feed record_utterance's endpoint timer; the quiet-context
+    # ring only replays ~3.0 s of energy-floor-withheld frames (see SileroVAD.
+    # _QUIET_CONTEXT_SECONDS), so a larger window silently drops the quiet trailing
+    # syllables before confirm_pending can score them and cuts speech off mid-word.
+    vad_silence_duration: float = Field(default=1.25, gt=0.0, le=3.0)
     vad_command_silence_duration: float | None = Field(default=None, gt=0.0, le=3.0)
     max_utterance_seconds: float = Field(default=60.0, ge=1.0, le=300.0)
 

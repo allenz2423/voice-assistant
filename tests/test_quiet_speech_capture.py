@@ -13,6 +13,7 @@ import threading
 from collections import deque
 
 import numpy as np
+import pytest
 
 from src.audio import stream as stream_module
 from src.audio.stream import AudioStreamManager
@@ -207,14 +208,17 @@ def test_energy_floor_still_tracks_loud_desktop_when_mic_is_quiet():
     assert stream.speech_energy_floor() == 0.008
 
 
-def test_quiet_context_ring_covers_the_widest_endpoint_silence_window():
+@pytest.mark.parametrize("field_name", ["vad_silence_duration", "vad_command_silence_duration"])
+def test_quiet_context_ring_covers_the_widest_endpoint_silence_window(field_name):
     """Every withheld frame inside the endpoint timer must be replayable.
 
     The semantic endpointer widens the capture's silence window to 1.75 s for
-    dangling phrases ("close the..."), and `vad_command_silence_duration` is
-    schema-capped at 3.0 s. `record_utterance` accepts either
-    (`silence_duration = max(silence_duration, configured, new_silence)`), so
-    the quiet-context ring must retain at least that much withheld audio:
+    dangling phrases ("close the..."), and either configured window can be the
+    one `record_utterance` actually applies (`silence_duration =
+    max(silence_duration, configured, new_silence)`; `main.py
+    ._capture_silence_duration` feeds the base value into every standby,
+    follow-up, and enrollment capture). The quiet-context ring must retain at
+    least as much withheld audio as the widest schema cap of *both* fields:
     otherwise the quiet trailing syllables that *started* the silence timer are
     evicted before `confirm_pending` asks the model about them, and the capture
     ends mid-sentence — the exact bug the ring exists to prevent.
@@ -223,11 +227,17 @@ def test_quiet_context_ring_covers_the_widest_endpoint_silence_window():
     from src.audio.vad import SileroVAD
     from src.config import AudioConfig
 
-    config_cap = max(
-        (c.le for c in AudioConfig.model_fields["vad_command_silence_duration"].metadata
-         if getattr(c, "le", None) is not None),
-        default=0.0,
+    caps = [
+        c.le for c in AudioConfig.model_fields[field_name].metadata
+        if getattr(c, "le", None) is not None
+    ]
+    assert caps, (
+        f"audio.{field_name} is schema-unbounded: any value flows into "
+        "record_utterance's silence window, so a configured window larger "
+        "than the quiet-context ring silently drops withheld frames before "
+        "confirm_pending replays them and quiet speech is cut off mid-word"
     )
+    config_cap = max(caps)
     widest_window = max(SemanticEndpointer.DEFAULT_INCOMPLETE_SILENCE, config_cap)
     assert widest_window > 0, "expected a configured maximum silence window"
 

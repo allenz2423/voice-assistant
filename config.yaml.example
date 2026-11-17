@@ -7,8 +7,8 @@ audio:
   vad_threshold_idle: 0.45
   vad_threshold_speaking: 0.88
   wake_energy_floor: 0.0005 # Skip wake-model inference below this normalized RMS; set 0 to disable gating
-  vad_silence_duration: 1.25  # seconds of sustained silence to finalize utterance (allows natural pauses)
-  vad_command_silence_duration: null # Optional shorter silence threshold after wake confirmation; null uses vad_silence_duration
+  vad_silence_duration: 1.25  # seconds of sustained silence to finalize utterance (allows natural pauses); max 3.0
+  vad_command_silence_duration: null # Optional shorter silence threshold after wake confirmation; null uses vad_silence_duration (max 3.0)
   max_utterance_seconds: 60.0  # hard cap per captured user utterance
 
 wake:
