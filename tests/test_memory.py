@@ -889,3 +889,52 @@ def test_dated_work_query_finds_a_present_tense_clock_in_record(tmp_path):
     context = mgr.retrieve_context("when did I clock in yesterday")
     assert context is not None, "the dated work query silently dropped the record"
     assert "clock in at 8" in context
+
+class _EncodedPiece:
+    def __init__(self, ids):
+        self.ids = ids
+        self.attention_mask = [1] * len(ids)
+        self.type_ids = [0] * len(ids)
+
+
+class _FakeTokenizer:
+    def encode_batch(self, texts):
+        return [_EncodedPiece([101, 2045, 102]) for _ in texts]
+
+
+class _RealContractSession:
+    """Mimics the shipped MiniLM ONNX: token_type_ids is a REQUIRED input.
+
+    Verified against the real cached model_quint8_avx2.onnx: run() without it
+    raises ValueError: Required inputs (['token_type_ids']) are missing...
+    """
+
+    def get_inputs(self):
+        return [type("I", (), {"name": n})() for n in
+                ("input_ids", "attention_mask", "token_type_ids")]
+
+    def run(self, output_names, feed):
+        missing = {"token_type_ids"} - set(feed)
+        if missing:
+            raise ValueError(
+                f"Required inputs ({sorted(missing)}) are missing from "
+                f"input feed ({sorted(feed)})"
+            )
+        rows = feed["input_ids"].shape[0]
+        return [np.zeros((rows, 3, 384), dtype=np.float32)]
+
+
+def test_embedder_own_session_feeds_token_type_ids():
+    # main.py:333 builds MemoryManager() with no encoder_fn, so dense memory
+    # search runs embedder path 2 (own ONNX session). That path fed only
+    # input_ids+attention_mask; the shipped MiniLM requires token_type_ids, so
+    # run() raised, the broad except swallowed it, and every dense encode
+    # silently returned None while is_available stayed True.
+    embedder = MemoryEmbedder()
+    embedder._tokenizer = _FakeTokenizer()
+    embedder._session = _RealContractSession()
+
+    vectors = embedder.encode(["clock in at eight"])
+    assert vectors is not None, "dense encode silently returned None"
+    assert vectors.shape == (1, 384)
+

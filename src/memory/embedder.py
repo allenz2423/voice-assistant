@@ -118,13 +118,23 @@ class MemoryEmbedder:
             encoded = self._tokenizer.encode_batch(list(texts))
             input_ids = np.asarray([item.ids for item in encoded], dtype=np.int64)
             attention_mask = np.asarray([item.attention_mask for item in encoded], dtype=np.int64)
+            feed: dict[str, np.ndarray] = {
+                "input_ids": input_ids,
+                "attention_mask": attention_mask,
+            }
+            # The shipped MiniLM ONNX exports declare token_type_ids as a
+            # required input; run() raises without it (IdeaRouter.encode feeds
+            # it the same way). Omitting it made every own-session encode fail
+            # and get swallowed into a silent None below.
+            input_names = {item.name for item in self._session.get_inputs()}
+            if "token_type_ids" in input_names:
+                feed["token_type_ids"] = np.asarray(
+                    [item.type_ids for item in encoded], dtype=np.int64
+                )
 
             outputs = self._session.run(
                 None,
-                {
-                    "input_ids": input_ids,
-                    "attention_mask": attention_mask,
-                },
+                feed,
             )
             # Mean pooling over attention mask
             token_embeddings = outputs[0]  # shape: (batch_size, seq_len, 384)
