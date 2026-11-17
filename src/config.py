@@ -124,7 +124,11 @@ class SpeakerDiarizationConfig(BaseModel):
 class MeetingConfig(BaseModel):
     output_dir: str = "~/.local/state/adam/meetings"
     max_duration_hours: float = 4.0
-    silence_duration: float = 1.25
+    # The segmenter's SileroVAD (meeting.py) gates on this window with the same
+    # energy floor and the same 3.0 s quiet-context ring as the command path, so
+    # a larger value would drop withheld quiet frames before confirm_pending
+    # replays them and split a quiet participant's sentence mid-word.
+    silence_duration: float = Field(default=1.25, gt=0.0, le=3.0)
     max_segment_seconds: float = 30.0
     speaker_similarity_threshold: float = 0.55
 

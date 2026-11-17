@@ -208,8 +208,15 @@ def test_energy_floor_still_tracks_loud_desktop_when_mic_is_quiet():
     assert stream.speech_energy_floor() == 0.008
 
 
-@pytest.mark.parametrize("field_name", ["vad_silence_duration", "vad_command_silence_duration"])
-def test_quiet_context_ring_covers_the_widest_endpoint_silence_window(field_name):
+@pytest.mark.parametrize(
+    "model_name,field_name",
+    [
+        ("AudioConfig", "vad_silence_duration"),
+        ("AudioConfig", "vad_command_silence_duration"),
+        ("MeetingConfig", "silence_duration"),
+    ],
+)
+def test_quiet_context_ring_covers_the_widest_endpoint_silence_window(model_name, field_name):
     """Every withheld frame inside the endpoint timer must be replayable.
 
     The semantic endpointer widens the capture's silence window to 1.75 s for
@@ -217,24 +224,29 @@ def test_quiet_context_ring_covers_the_widest_endpoint_silence_window(field_name
     one `record_utterance` actually applies (`silence_duration =
     max(silence_duration, configured, new_silence)`; `main.py
     ._capture_silence_duration` feeds the base value into every standby,
-    follow-up, and enrollment capture). The quiet-context ring must retain at
-    least as much withheld audio as the widest schema cap of *both* fields:
+    follow-up, and enrollment capture). The meeting segmenter builds its own
+    SileroVAD (`meeting.py:_write_and_segment_audio_inner`) and applies
+    `meeting.silence_duration` the same way, splitting on
+    `silence_samples >= silence_duration * sample_rate` after a
+    `confirm_pending` replay. The quiet-context ring must retain at least as
+    much withheld audio as the widest schema cap of *every* silence window:
     otherwise the quiet trailing syllables that *started* the silence timer are
     evicted before `confirm_pending` asks the model about them, and the capture
     ends mid-sentence — the exact bug the ring exists to prevent.
     """
     from src.audio.endpoint import SemanticEndpointer
     from src.audio.vad import SileroVAD
-    from src.config import AudioConfig
+    from src import config as config_module
 
+    model_class = getattr(config_module, model_name)
     caps = [
-        c.le for c in AudioConfig.model_fields[field_name].metadata
+        c.le for c in model_class.model_fields[field_name].metadata
         if getattr(c, "le", None) is not None
     ]
     assert caps, (
-        f"audio.{field_name} is schema-unbounded: any value flows into "
-        "record_utterance's silence window, so a configured window larger "
-        "than the quiet-context ring silently drops withheld frames before "
+        f"{model_name}.{field_name} is schema-unbounded: any value flows into "
+        "an endpoint timer sized on the quiet-context ring, so a configured "
+        "window larger than the ring silently drops withheld frames before "
         "confirm_pending replays them and quiet speech is cut off mid-word"
     )
     config_cap = max(caps)

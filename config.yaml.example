@@ -49,7 +49,7 @@ speaker_diarization:
 meeting:
   output_dir: "~/.local/state/adam/meetings"
   max_duration_hours: 4.0
-  silence_duration: 1.25
+  silence_duration: 1.25  # pause that ends one transcript segment (max 3.0)
   max_segment_seconds: 30.0
   speaker_similarity_threshold: 0.55
 
