@@ -205,6 +205,70 @@ async def test_gemini_api_key_never_reaches_the_url_or_the_log(monkeypatch, caps
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+async def test_provider_error_bodies_are_bounded_in_the_log(monkeypatch, capsys, provider):
+    # The OpenAI-compatible path refuses to log provider response bodies
+    # ("gateways can echo request data"), but the Anthropic and Gemini paths
+    # printed the full error body. A proxy HTML page or a body echoing the
+    # request (system prompt, tool results) floods the journal.
+    import aiohttp
+
+    body = "upstream rejected this turn " + "X" * 100_000 + " " + "Y" * 100_000
+
+    class Response:
+        status = 400
+        headers = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def text(self):
+            return body
+
+        async def json(self):  # pragma: no cover - status != 200 short-circuits
+            return {}
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        def post(self, *_args, **_kwargs):
+            return Response()
+
+    monkeypatch.setattr(aiohttp, "ClientSession", Session)
+    client = provider_client(provider)
+
+    result = await client.chat([{"role": "user", "content": "hello"}], tools=[])
+
+    output = capsys.readouterr()
+    logged = output.out + output.err
+    assert "400" in logged, "the status code must still be reported"
+    assert "X" * 50 not in logged and "Y" * 50 not in logged, (
+        f"the whole provider error body was dumped to the log ({len(logged)} chars)"
+    )
+    # Each provider logs at most one bounded line per attempt; 4 attempts total.
+    assert len(logged) < 4000, f"log flooding: {len(logged)} chars from error bodies"
+    assert isinstance(result, dict) and result.get("role") == "assistant"
+
+
+def provider_client(provider):
+    from src.llm.provider import UniversalLLMClient
+
+    return UniversalLLMClient(SimpleNamespace(
+        llm=LLMConfig(provider=provider, api_key="test-key")
+    ))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['json', 'shape', 'choices', 'message', '429', 'provider429', 'timeout', 'payload'])
 async def test_provider_failure_recovers_with_three_retries_and_preserves_progress(monkeypatch, failure):
     import aiohttp

@@ -710,8 +710,9 @@ class UniversalLLMClient:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as session:
                 async with session.post("https://api.anthropic.com/v1/messages", headers=headers, json=payload) as resp:
                     if resp.status != 200:
-                        err = await resp.text()
-                        print(f"[LLM] Anthropic API error ({resp.status}): {err}")
+                        # Do not log provider response bodies: gateways can echo
+                        # request data (system prompt, tool results) into the log.
+                        print(f"[LLM] Anthropic API error ({resp.status}).")
                         fallback = self._emergency_rule_fallback("")
                         if resp.status == 429 or 500 <= resp.status <= 599:
                             fallback["_retry_status"] = resp.status
@@ -766,8 +767,9 @@ class UniversalLLMClient:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as session:
                 async with session.post(url, headers=headers, json=payload) as resp:
                     if resp.status != 200:
-                        err = await resp.text()
-                        print(f"[LLM] Gemini API error ({resp.status}): {err}")
+                        # Do not log provider response bodies: gateways can echo
+                        # request data (system prompt, tool results) into the log.
+                        print(f"[LLM] Gemini API error ({resp.status}).")
                         fallback = self._emergency_rule_fallback("")
                         if resp.status == 429 or 500 <= resp.status <= 599:
                             fallback["_retry_status"] = resp.status
