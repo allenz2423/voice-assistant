@@ -1,4 +1,5 @@
 import os
+import sys
 import yaml
 from pathlib import Path
 from typing import Union, Literal, Any
@@ -406,6 +407,29 @@ class AppConfig(BaseModel):
     linux_mcp: LinuxMCPConfig = Field(default_factory=LinuxMCPConfig)
     computer_context: ComputerContextConfig = Field(default_factory=ComputerContextConfig)
 
+def _report_unknown_config_keys(
+    data: dict, fields: dict, path: tuple[str, ...]
+) -> None:
+    """Warn about keys the schema does not have; pydantic silently drops extras.
+
+    A mistyped key ("vad_silence_duuration") otherwise vanishes: the user's
+    setting never applies and nothing in the log explains why. Only key names
+    are printed, never values, so secrets in a mistyped section stay out of the
+    logs. custom_tools is a real section consumed separately by CustomToolManager.
+    """
+    for key, value in data.items():
+        dotted = ".".join([*path, str(key)])
+        field = fields.get(str(key))
+        if field is None:
+            if not path and str(key) == "custom_tools":
+                continue
+            print(f"[Config] Warning: unknown config key '{dotted}' was ignored.", file=sys.stderr)
+            continue
+        section_type = field.annotation
+        if isinstance(section_type, type) and issubclass(section_type, BaseModel) and isinstance(value, dict):
+            _report_unknown_config_keys(value, section_type.model_fields, (*path, str(key)))
+
+
 def load_config(config_path: str = "config.yaml") -> AppConfig:
     p = Path(config_path)
     if not p.exists():
@@ -417,4 +441,6 @@ def load_config(config_path: str = "config.yaml") -> AppConfig:
             return AppConfig()
     with open(p, "r") as f:
         data = yaml.safe_load(f) or {}
+    if isinstance(data, dict):
+        _report_unknown_config_keys(data, AppConfig.model_fields, ())
     return AppConfig(**data)
