@@ -10,6 +10,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from typing import Any
 from urllib.parse import urlparse
 import ollama
 from src.llm.tools import ADAM_TOOLS, CanonicalTool
@@ -990,8 +991,20 @@ class UniversalLLMClient:
 
         return cleaned_text.strip(), tool_calls
 
-    def _emergency_rule_fallback(self, user_text: str) -> dict:
+    def _emergency_rule_fallback(self, user_text: Any) -> dict:
         """Rule-based emergency fallback for common commands when no LLM is running."""
+        if not isinstance(user_text, str):
+            # Vision turns carry OpenAI-style parts lists as content; the regex
+            # below would raise TypeError out of the caller's except block and
+            # crash the turn instead of answering. Keep only the text parts.
+            if isinstance(user_text, (list, tuple)):
+                user_text = "\n".join(
+                    str(part.get("text", ""))
+                    for part in user_text
+                    if isinstance(part, dict) and part.get("type") == "text"
+                )
+            else:
+                user_text = ""
         # Brain requests include desktop and time context before the spoken command.
         # Never treat or repeat that injected context as user text.
         command_match = re.search(r"\[Local Time:[^\]]+\]\s*\n(.*)$", user_text, re.DOTALL)

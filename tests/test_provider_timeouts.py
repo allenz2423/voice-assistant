@@ -205,6 +205,35 @@ async def test_gemini_api_key_never_reaches_the_url_or_the_log(monkeypatch, caps
 
 
 @pytest.mark.asyncio
+async def test_ollama_vision_failure_returns_fallback_instead_of_raising(monkeypatch):
+    # _chat_ollama's emergency fallback receives messages[-1]["content"], which
+    # is a PARTS LIST on vision turns. re.search() then raised TypeError out of
+    # the except block itself: a failed screenshot turn crashed instead of
+    # returning the fallback answer every other provider path returns.
+    import src.llm.provider as provider_module
+    from src.llm.provider import UniversalLLMClient
+
+    class Boom:
+        async def chat(self, **_kwargs):
+            raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(provider_module.ollama, "AsyncClient", lambda **_kw: Boom())
+    client = UniversalLLMClient(SimpleNamespace(llm=LLMConfig(provider="local")))
+
+    result = await client.chat(
+        [{"role": "user", "content": [{"type": "text", "text": "transcode this video"}],
+          "images": [b"not-an-image"]}],
+        tools=[],
+    )
+
+    assert isinstance(result, dict)
+    assert result.get("role") == "assistant"
+    # Either the offline transcode shortcut fired, or the honest provider-error
+    # apology did; both are dicts the brain already handles.
+    assert result.get("provider_error") or result.get("tool_calls")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["anthropic", "gemini"])
 async def test_provider_error_bodies_are_bounded_in_the_log(monkeypatch, capsys, provider):
     # The OpenAI-compatible path refuses to log provider response bodies
